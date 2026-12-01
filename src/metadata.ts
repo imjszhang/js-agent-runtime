@@ -5,7 +5,7 @@ import { assertCursorAgentVersion, cursorVersionProcess, cursorLoginProcess, par
 import type { ExecutionPlan, ProcessPlan } from "./types.js";
 import type { ProcessResult } from "./process.js";
 
-export const builtInIds = new Set(["codex", "claude-code", "deepseek-harness", "opencode", "cursor-agent"]);
+export const builtInIds = new Set(["codex", "claude-code", "deepseek-harness", "opencode", "cursor-agent", "antigravity"]);
 
 /** Metadata never receives a provider credential or a tool-shell preload. */
 export function metadataProcess(execution: ExecutionPlan, stateDir: string, kind: "version" | "login", args?: string[]): ProcessPlan {

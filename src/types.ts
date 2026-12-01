@@ -13,7 +13,10 @@ export type ClaudeConfigBackend = { auth: "claude-config"; model: string; claude
 export type ExtensionBackend = { auth: string; model: string; [key: string]: unknown };
 export type CursorLoginBackend = { auth: "cursor-login"; model: string };
 export type CursorApiBackend = { auth: "cursor-api-key"; model: string; apiKeyEnv?: string };
-export type Backend = ApiBackend | CodexLoginBackend | ClaudeLoginBackend | ClaudeConfigBackend | CursorLoginBackend | CursorApiBackend;
+export type AntigravityEffort = "low" | "medium" | "high" | "xhigh" | "max";
+export type AntigravityLoginBackend = { auth: "agy-login"; model: string; reasoningEffort?: AntigravityEffort };
+export type AntigravityApiBackend = { auth: "gemini-api-key"; model: string; apiKeyEnv?: string; baseURL?: string; reasoningEffort?: AntigravityEffort };
+export type Backend = ApiBackend | CodexLoginBackend | ClaudeLoginBackend | ClaudeConfigBackend | CursorLoginBackend | CursorApiBackend | AntigravityLoginBackend | AntigravityApiBackend;
 export type Harness = {
   adapter: string; executable: string; permission: Permission; contextMode?: "snapshot" | "project";
   /** Cursor-only native transport and login compatibility options. */

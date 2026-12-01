@@ -1,0 +1,18 @@
+{
+  "runId": "example-antigravity-login",
+  "workspace": "/absolute/path/to/staged-workspace",
+  "prompt": "Read the supplied instructions and create the requested draft inside this workspace.",
+  "target": {
+    "name": "antigravity-login",
+    "harness": {
+      "adapter": "antigravity",
+      "executable": "agy",
+      "permission": "workspace-write"
+    },
+    "backend": {
+      "auth": "agy-login",
+      "model": "gemini-3.1-pro-high"
+    }
+  },
+  "timeoutMs": 600000
+}

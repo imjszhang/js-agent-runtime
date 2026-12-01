@@ -33,7 +33,7 @@ test('MCP schema rejects ambiguous names, URLs, tool patterns, credentials and u
   }
   assert.throws(() => plan({ ...request(), mcpServers: [server, server] }), /unique/);
   assert.throws(() => plan({ ...request(), mcpServers: Array.from({ length: 17 }, (_, i) => ({ ...server, name: `s${i}` })) }), /16/);
-  for (const adapter of ['opencode', 'cursor-agent']) assert.throws(() => plan(request(adapter)), /Explicit MCP/);
+  for (const adapter of ['opencode', 'cursor-agent', 'antigravity']) assert.throws(() => plan(request(adapter)), /Explicit MCP/);
 });
 test('MCP plans only carry credential references and native tool restrictions', () => {
   const p = plan(request());

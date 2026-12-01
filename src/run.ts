@@ -15,7 +15,7 @@ import type { ExecutionPlan, RunOptions, RunResult, RuntimeEvent, EventType } fr
 export function operationalEnvironment(env: Record<string, string> = {}): Record<string, string> {
   for (const [key, value] of Object.entries(env)) {
     envName(key, "env key");
-    if (/KEY|TOKEN|SECRET|PASSWORD|CREDENTIAL|AUTH|^HOME$|^USERPROFILE$|^XDG_|^CODEX_|^CLAUDE_|^ANTHROPIC_|^OPENAI_|^DSH_|^DEEPSEEK_|^CURSOR_|^AGENT_CLI_|^OPENCODE_|^AGENTS_HOME$|^JS_AGENT_RUNTIME_API_KEY$|^NODE_OPTIONS$|^NODE_PATH$|^NODE_COMPILE_CACHE$|^SHELL$|^ZDOTDIR$|^BASH_ENV$|^ENV$|^LD_|^DYLD_/iu.test(key)) throw new Error(`Protected environment override: ${key}`);
+    if (/KEY|TOKEN|SECRET|PASSWORD|CREDENTIAL|AUTH|^HOME$|^USERPROFILE$|^XDG_|^CODEX_|^CLAUDE_|^ANTHROPIC_|^OPENAI_|^DSH_|^DEEPSEEK_|^CURSOR_|^AGENT_CLI_|^OPENCODE_|^AGENTS_HOME$|^GOOGLE_GEMINI_|^AGY_|^JS_AGENT_RUNTIME_API_KEY$|^NODE_OPTIONS$|^NODE_PATH$|^NODE_COMPILE_CACHE$|^SHELL$|^ZDOTDIR$|^BASH_ENV$|^ENV$|^LD_|^DYLD_/iu.test(key)) throw new Error(`Protected environment override: ${key}`);
     if (typeof value !== "string" || value.includes("\0")) throw new Error(`Invalid environment value: ${key}`);
   }
   return { ...env };
@@ -135,7 +135,7 @@ export async function run(input: ExecutionPlan, options: RunOptions = {}): Promi
         const processResult = await runProcess({ ...execution.process, env: processEnv }, {
           signal: controller.signal, timeoutMs: remaining, maxOutputBytes: request.maxOutputBytes,
           // These CLIs grant managed shells three seconds to close on SIGTERM.
-          terminationGraceMs: request.terminationGraceMs ?? (["deepseek-harness", "opencode", "cursor-agent"].includes(adapter.id) ? 4000 : undefined),
+          terminationGraceMs: request.terminationGraceMs ?? (["deepseek-harness", "opencode", "cursor-agent", "antigravity"].includes(adapter.id) ? 4000 : undefined),
           onLine: (stream, line) => {
             if (logDir) appendFileSync(path.join(logDir, `${stream}.log`), redactor.text(line) + "\n", { mode: 0o600 });
             if (!line.trim()) return;

@@ -2,7 +2,7 @@
 
 [English](README.md) | 简体中文
 
-**通过 JavaScript 或 TypeScript 调用 Codex、Claude Code、DeepSeek Harness、OpenCode V2 和 Cursor Agent。**
+**通过 JavaScript 或 TypeScript 调用 Codex、Claude Code、DeepSeek Harness、OpenCode V2、Cursor Agent 和 Antigravity CLI。**
 
 这是一个 Node.js 库，用统一的 `plan → probe → run` API 执行本机 AI 编程 Agent CLI。选择 Agent 及其支持的认证方式，指定工作区和任务，即可接收结构化事件和经过校验的执行结果。
 
@@ -12,7 +12,7 @@
 
 当 Node.js 应用需要调用已安装的编程 Agent 时，可以使用本库，例如开发工具、后台任务执行器、文件生成流程，或用于比较不同 Agent 执行结果的测试工具。
 
-- **五种 Agent，一套执行接口。** 统一接入执行计划、就绪检查、流式事件和最终结果，各适配器负责对应 CLI 的参数及原生输出格式。
+- **六种 Agent，一套执行接口。** 统一接入执行计划、就绪检查、流式事件和最终结果，各适配器负责对应 CLI 的参数及原生输出格式。
 - **明确的认证和服务路由。** 使用受支持的 API 端点或已有原生登录。运行时在执行前校验适配器的协议与认证组合。
 - **执行控制和记录。** 设置超时，通过 `AbortSignal` 取消，限制输出大小，并按需保存脱敏后的计划、事件和结果。
 - **不只依赖退出码判断完成。** 适配器要求原生 CLI 给出任务完成证据；缺失的用量或费用保持未知，不进行推算补全。
@@ -30,8 +30,9 @@ Node.js **20+** · **ESM** · **TypeScript 类型声明** · **零生产依赖**
 | **DeepSeek Harness（DSH）** | `deepseek-harness` | API Key（Anthropic Messages 协议） | [API](examples/deepseek-api.json) |
 | **OpenCode V2** | `opencode` | API Key（Chat Completions 协议） | [API](examples/opencode-api.json) |
 | **Cursor Agent** | `cursor-agent` | Cursor API Key；macOS 原生登录；Windows 原生登录需显式启用 | [API](examples/cursor-api.json) · [原生登录](examples/cursor-login.json) |
+| **Antigravity CLI** | `antigravity` | Gemini API Key；已缓存的 Google 登录 | [API](examples/antigravity-api.json) · [Google 登录](examples/antigravity-login.json) |
 
-需要同时选择适配器**及与其兼容的后端**。仅替换适配器名称，并不能让认证、模型 ID 或协议互换。Cursor 使用自身原生服务；不支持 OpenCode V1。具体要求及 CLI 版本约束见[兼容性说明](#兼容性说明)。
+需要同时选择适配器**及与其兼容的后端**。仅替换适配器名称，并不能让认证、模型 ID 或协议互换。Cursor 使用自身原生服务；不支持 OpenCode V1。Antigravity 不使用 Responses、Messages 或 Chat Completions 字段。具体要求及 CLI 版本约束见[兼容性说明](#兼容性说明)。
 
 其他 Harness 可通过 [`registerAdapter()`](#扩展与快照) 实现受信任的适配器。
 
@@ -208,7 +209,7 @@ Claude 保留严格 MCP 配置和既有文件权限，只在显式启用 MCP 时
 
 [Agent 概览](#支持的-agent)列出了支持的认证方式和示例。以下说明协议、权限和版本要求。
 
-API 后端字段包括 `auth`、`provider`、`model`、`protocol`、`baseURL` 和 `apiKeyEnv`；`reasoningEffort` 支持 Codex 的现有取值，以及 Claude Code API 的 `low`、`high`、`max`（通过 `--effort` 传入）。Claude 原生模式、DeepSeek、OpenCode 和 Cursor 均不支持该字段。原生后端不能包含 API 服务商字段。Claude 原生默认认证命名空间保留真实用户 HOME；显式设置 `claudeConfigDir` 会选择该 CLI 命名空间，包括对应 Keychain 行为。凭据始终由原生 CLI 管理，本库不读取认证文件内容。认证目录环境变量不会隐式继承，需通过对应后端字段显式提供。Claude 订阅执行要求 CLI 2.1.296 或更新版本，且登录元数据匹配 `claude.ai`／第一方服务。默认命名空间使用受保护的 macOS shell 包装程序，阻止通过绝对路径读取用户启动文件；其他平台需要显式指定 `claudeConfigDir`。Claude 订阅和 ChatGPT 的费用保持为 `null`；原生 token 价格估算不等于订阅账单。
+API 后端字段包括 `auth`、`provider`、`model`、`protocol`、`baseURL` 和 `apiKeyEnv`；`reasoningEffort` 支持 Codex 的现有取值，以及 Claude Code API 的 `low`、`high`、`max`（通过 `--effort` 传入）。Claude 原生模式、DeepSeek、OpenCode 和 Cursor 均不支持该字段。Antigravity 使用自己的后端，接受 `low`、`medium`、`high`、`xhigh` 或 `max`。原生后端不能包含 API 服务商字段。Claude 原生默认认证命名空间保留真实用户 HOME；显式设置 `claudeConfigDir` 会选择该 CLI 命名空间，包括对应 Keychain 行为。凭据始终由原生 CLI 管理，本库不读取认证文件内容。认证目录环境变量不会隐式继承，需通过对应后端字段显式提供。Claude 订阅执行要求 CLI 2.1.296 或更新版本，且登录元数据匹配 `claude.ai`／第一方服务。默认命名空间使用受保护的 macOS shell 包装程序，阻止通过绝对路径读取用户启动文件；其他平台需要显式指定 `claudeConfigDir`。Claude 订阅和 ChatGPT 的费用保持为 `null`；原生 token 价格估算不等于订阅账单。
 
 `claude-config` 会有意允许 Claude Code 加载已有的**用户设置**，包括认证和端点配置。默认使用 `--setting-sources user`，保留真实 HOME（自定义 `claudeConfigDir` 时同样如此），且不覆盖 API 凭据或端点。它不会检查、复制、计算哈希或序列化用户设置。`model: 'configured'` 是此认证模式的保留值：省略 `--model`，让 CLI 使用已配置／默认模型；也可以显式指定模型字符串。执行结果中的 `responseModel` 记录原生 init/response 事件报告的模型，规划阶段无法确定。用户设置仍是由 CLI 管理的实时输入，不会被计划哈希冻结。
 
@@ -286,9 +287,21 @@ Cursor 专用的可选 harness 字段：
 - `useCurrentUserHomeForLogin: true` 为原生登录进程保留用户 HOME；配置／数据／缓存和标准工具 shell 仍保持隔离。API Key 和版本探测始终使用隔离 HOME。
 - `nativeStallTimeoutMs` 接受 30,000–300,000 毫秒。此兼容性预加载功能需要显式启用，且只在核对入口文件名、完整 bundle SHA-256 和替换锚点后，修改 `2026.07.23-e383d2b` 的默认停滞超时。它不是官方 CLI 选项，不会修改安装文件。如果不匹配（包括 `2026.10.22-27dcf5f` bundle），会拒绝执行。预加载程序会在工具运行前移除自身，也不会延长任务总截止时间。
 
-Cursor 在规划 shell 包装程序时捕获启动 PATH；元数据检查和执行都使用该 PATH，因此 `options.env.PATH` 不会替换它。PATH 变化后需要重新生成计划。Cursor 和 OpenCode 与 DeepSeek 一样，默认使用 4,000 毫秒终止宽限期，可通过 `terminationGraceMs` 覆盖。可移植测试使用模拟 CLI 和本地测试数据；真实服务验证单独执行，见下文。
+Cursor 在规划 shell 包装程序时捕获启动 PATH；元数据检查和执行都使用该 PATH，因此 `options.env.PATH` 不会替换它。PATH 变化后需要重新生成计划。Cursor、OpenCode 和 Antigravity 与 DeepSeek 一样，默认使用 4,000 毫秒终止宽限期，可通过 `terminationGraceMs` 覆盖。可移植测试使用模拟 CLI 和本地测试数据；真实服务验证单独执行，见下文。
 
 Windows 垫片源码位于 `src/cursor-shell-win.cs`；在 Windows 上使用 `npm run build:cursor-shell:win`（.NET Framework 编译器），或在 macOS/Linux 上使用 `npm run build:cursor-shell:win -- --docker` 重建内嵌可执行文件。Docker 构建使用官方 Mono 镜像，仅挂载临时源码／输出目录。源码变更应与生成的 `src/cursor-shell-win-exe.ts` 一起提交。`npm run check:cursor-shell`（也包含在 `npm run check` 中）校验规范化源码哈希和内嵌二进制哈希；它检查生成快照是否过期，不验证编译是否可复现。Windows 测试通过真实 PowerShell 执行随包提供的垫片，验证参数、禁用配置文件和工具目录隔离。Windows Cursor 的真实服务调用仍未验证。
+
+### Antigravity CLI
+
+使用 `adapter: 'antigravity'`、已安装的 `agy`，以及 `{auth: 'agy-login', model, reasoningEffort?}` 或 `{auth: 'gemini-api-key', model, apiKeyEnv?, baseURL?, reasoningEffort?}`。参见 [API 示例](examples/antigravity-api.json)和 [Google 登录示例](examples/antigravity-login.json)。这是专用后端。`gemini-api-key` 不是 Responses、Messages 或 Chat Completions：本次 settings 把 `modelProvider` 设为 `gemini`，Key 只在执行开始时注入为 `GEMINI_API_KEY`。设置 `baseURL` 时，它会成为 `GOOGLE_GEMINI_BASE_URL`。`agy-login` 复用交互式 `agy` 已经缓存的 Google 登录。CLI 没有不接触凭据的登录状态命令，因此 `probe({checkLogin:true})` 会跳过这项检查；缺少登录会在 `run()` 期间失败。
+
+进程为 `agy --output-format stream-json --disable-slash-commands`，再加上 `--model`、可选的 `--effort`，以及指向临时文件的 `--settings`。打印模式从紧跟 `--print` 的参数读取提示词，所以该标志放在最后。计划同时把同一份提示词放在 stdin；当前 `agy` 在打印模式会忽略普通 stdin。超过 100,000 字节的提示词会在执行前被拒绝。`--print-timeout` 跟随 `timeoutMs`。`reasoningEffort` 只能是 `low`、`medium`、`high`、`xhigh` 或 `max`，并且必须与所选模型标识一致。
+
+`read-only` 使用 `--sandbox --mode plan`，并在本次 settings 中拒绝写入、命令、网页和 MCP。`workspace-write` 使用 `--sandbox --mode accept-edits`，允许工作区内的读取和写入，并拒绝网页、MCP 以及对临时状态目录的写入。需要离开沙箱的命令不会被预先批准。headless 模式下，仍需审批的动作会被静默拒绝，进程仍可能以 0 和 `SUCCESS` 结束。`bypass` 传入 `--dangerously-skip-permissions`，不添加本次拒绝规则。它不是文件系统边界。`~/.gemini` 里已有的拒绝规则仍然生效。
+
+打印模式不能把 `~/.gemini` 指到其他目录。用户技能、插件、hooks、MCP 和对话数据都仍在范围内。即使工作区从未被信任，其中的 `.agents/hooks.json` 也可能执行；`--sandbox` 和命令拒绝规则都拦不住这些 hook。非空 `mcpServers` 和 `contextMode: 'project'` 会被拒绝。计划哈希不能冻结这些由用户 CLI 持有的状态。调用方需要使用自己信任的暂存工作区。两种认证都保留真实用户主目录，以便 CLI 找到该状态，并在 Google 登录时使用钥匙串。
+
+成功结果要求一次 `init`、一次 `status` 为 `SUCCESS` 的 `result`、一致的对话 ID、与请求一致的工作目录，以及退出码 0。该结果之后再出现事件会使本次运行失败。用量照录报告的输入、输出、思考和缓存读取计数。`cost` 保持 `null`。`responseModel` 取 `init` 中的模型（如果 CLI 提供）。没有固定 Antigravity CLI 版本。Windows 执行和 Gemini API Key 认证尚未验证。
 
 ## 真实调用验证
 
@@ -310,6 +323,8 @@ Cursor 使用了 `useHttp1ForAgent: true`、`useCurrentUserHomeForLogin: true` �
 
 2026-10-24，在原生 Windows（10.0.26100 x64、Node.js 24.22.1）上也通过了一次真实调用：Claude Code `2.1.309`（原生 `claude.exe`），使用 `claude-config`、配置模型（报告为 `claude-opus-5-5`）和 `bypass` 权限。探测通过，Agent 使用了 Glob/Read/Write，输出文件和输入未改变检查均通过，退出码为零。Windows 上未尝试其他适配器的真实调用。
 
+2026-12-01，Antigravity CLI `1.5.20` 在 macOS 上通过了一次真实 `workspace-write` 调用：认证为 `agy-login`，请求模型 `gemini-4-neon-low`，报告的模型与请求一致。Agent 进行了 6 次工具调用，写出的 `result.json` 随机数与整数和均正确，`input.json` 未改变，最终标记匹配，退出码为零。该次 Node 进程继承了标准 `HTTPS_PROXY`。API Key 认证不在此次调用范围内。
+
 ## 开发与分发
 
 ```sh
@@ -323,7 +338,7 @@ Windows 会跳过使用 shebang 脚本作为模拟 CLI 的测试，并注明原�
 
 可选的 `npm run test:sandbox` 会在临时模拟仓库中调用已安装的 Codex 沙箱，检查 API 和原生登录计划的只读／工作区写入模式，不请求模型，也不读取凭据。它独立于可移植的模拟测试套件。
 
-可移植测试覆盖严格校验、认证隔离、使用模拟 Agent 的五种内置路由、终结事件解析、脱敏、观察者异常、输出上限、超时／取消和子进程清理、扩展注册、快照以及元数据探测。新增用例覆盖 OpenCode 导出结果核对、Cursor 启动／权限／认证检查、Claude 部分输出和未知用量处理、原生预检截止时间以及订阅费用语义。配置模式回归验证规划阶段不读取配置、原生设置不变、继承配置模型并记录实际 init 模型值、bypass 参数／清理行为明确、Codex 和 Claude 订阅目标拒绝 bypass，以及原生认证目录不能与工作区重叠。构建产出 `dist/*.js` 和 `dist/*.d.ts`；npm 包仅包含 dist、schema、示例和文档。使用方应固定包版本或经过验证的 tarball，本地源码链接仅用于开发。这些命令不会向注册表发布包。
+可移植测试覆盖严格校验、认证隔离、使用模拟 Agent 的六种内置路由、终结事件解析、脱敏、观察者异常、输出上限、超时／取消和子进程清理、扩展注册、快照以及元数据探测。新增用例覆盖 OpenCode 导出结果核对、Cursor 启动／权限／认证检查、Claude 部分输出和未知用量处理、原生预检截止时间、订阅费用语义，以及 Antigravity 打印模式计划、本次 settings 和 stream-json 结果。配置模式回归验证规划阶段不读取配置、原生设置不变、继承配置模型并记录实际 init 模型值、bypass 参数／清理行为明确、Codex 和 Claude 订阅目标拒绝 bypass，以及原生认证目录不能与工作区重叠。构建产出 `dist/*.js` 和 `dist/*.d.ts`；npm 包仅包含 dist、schema、示例和文档。使用方应固定包版本或经过验证的 tarball，本地源码链接仅用于开发。这些命令不会向注册表发布包。
 
 ## 许可证
 

@@ -25,7 +25,7 @@
           "additionalProperties": false,
           "required": ["adapter", "executable", "permission"],
           "properties": {
-            "adapter": {"enum": ["codex", "claude-code", "deepseek-harness", "opencode", "cursor-agent"]},
+            "adapter": {"enum": ["codex", "claude-code", "deepseek-harness", "opencode", "cursor-agent", "antigravity"]},
             "executable": {"$ref": "#/$defs/line"},
             "permission": {"enum": ["read-only", "workspace-write", "bypass"]},
             "contextMode": {"enum": ["snapshot", "project"]},
@@ -43,7 +43,9 @@
             {"$ref": "#/$defs/claudeConfig"},
             {"$ref": "#/$defs/opencodeApi"},
             {"$ref": "#/$defs/cursorLogin"},
-            {"$ref": "#/$defs/cursorApi"}
+            {"$ref": "#/$defs/cursorApi"},
+            {"$ref": "#/$defs/antigravityLogin"},
+            {"$ref": "#/$defs/antigravityApi"}
           ]
         }
       },
@@ -73,6 +75,12 @@
                   "harness": {"properties": {"adapter": {"const": "cursor-agent"}}},
                   "backend": {"oneOf": [{"$ref": "#/$defs/cursorLogin"}, {"$ref": "#/$defs/cursorApi"}]}
                 }
+              },
+              {
+                "properties": {
+                  "harness": {"properties": {"adapter": {"const": "antigravity"}}},
+                  "backend": {"oneOf": [{"$ref": "#/$defs/antigravityLogin"}, {"$ref": "#/$defs/antigravityApi"}]}
+                }
               }
             ]
           }
@@ -96,6 +104,10 @@
         {
           "if": {"properties": {"harness": {"properties": {"adapter": {"const": "cursor-agent"}}}}},
           "then": {"properties": {"backend": {"oneOf": [{"$ref": "#/$defs/cursorLogin"}, {"$ref": "#/$defs/cursorApi"}]}}}
+        },
+        {
+          "if": {"properties": {"harness": {"properties": {"adapter": {"const": "antigravity"}}}}},
+          "then": {"properties": {"backend": {"oneOf": [{"$ref": "#/$defs/antigravityLogin"}, {"$ref": "#/$defs/antigravityApi"}]}}}
         },
         {
           "if": {
@@ -216,6 +228,25 @@
       "additionalProperties": false,
       "required": ["auth", "model"],
       "properties": {"auth": {"const": "cursor-api-key"}, "model": {"$ref": "#/$defs/explicitModel"}, "apiKeyEnv": {"$ref": "#/$defs/envName"}}
+    },
+    "antigravityEffort": {"enum": ["low", "medium", "high", "xhigh", "max"]},
+    "antigravityLogin": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["auth", "model"],
+      "properties": {"auth": {"const": "agy-login"}, "model": {"$ref": "#/$defs/explicitModel"}, "reasoningEffort": {"$ref": "#/$defs/antigravityEffort"}}
+    },
+    "antigravityApi": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["auth", "model"],
+      "properties": {
+        "auth": {"const": "gemini-api-key"},
+        "model": {"$ref": "#/$defs/explicitModel"},
+        "apiKeyEnv": {"$ref": "#/$defs/envName"},
+        "baseURL": {"$ref": "#/$defs/endpoint"},
+        "reasoningEffort": {"$ref": "#/$defs/antigravityEffort"}
+      }
     }
   }
 }

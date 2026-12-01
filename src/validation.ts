@@ -46,7 +46,7 @@ export function validateTarget(value: unknown): Target {
   const raw = record(value, "target"); keys(raw, ["name", "harness", "backend"], "target");
   const h = record(raw.harness, "harness"); keys(h, ["adapter", "executable", "permission", "contextMode", "useHttp1ForAgent", "nativeStallTimeoutMs", "useCurrentUserHomeForLogin"], "harness");
   if (h.permission !== "read-only" && h.permission !== "workspace-write" && h.permission !== "bypass") throw new Error("harness.permission must be read-only, workspace-write or bypass");
-  if (h.permission === "bypass" && h.adapter !== "claude-code" && h.adapter !== "deepseek-harness" && h.adapter !== "cursor-agent") throw new Error("bypass permission is only supported by Claude Code, DeepSeek Harness or Cursor Agent");
+  if (h.permission === "bypass" && h.adapter !== "claude-code" && h.adapter !== "deepseek-harness" && h.adapter !== "cursor-agent" && h.adapter !== "antigravity") throw new Error("bypass permission is only supported by Claude Code, DeepSeek Harness, Cursor Agent or Antigravity");
   if (h.contextMode !== undefined && (typeof h.contextMode !== "string" || !["snapshot", "project"].includes(h.contextMode))) throw new Error("Invalid harness.contextMode");
   if (h.contextMode === "project" && h.adapter !== "claude-code" && h.adapter !== "deepseek-harness") throw new Error("project context requires Claude Code or DeepSeek Harness");
   for (const key of ["useHttp1ForAgent", "nativeStallTimeoutMs", "useCurrentUserHomeForLogin"] as const) {
@@ -63,6 +63,7 @@ export function validateBackend(target: Target): Backend {
   if (deepseek && raw.auth !== "api-key") throw new Error("DeepSeek Harness requires api-key authentication");
   if (target.harness.adapter === "opencode" && raw.auth !== "api-key") throw new Error("OpenCode requires api-key authentication");
   if (target.harness.adapter === "cursor-agent" && raw.auth !== "cursor-login" && raw.auth !== "cursor-api-key") throw new Error("Cursor Agent requires native cursor-login or cursor-api-key authentication");
+  if (target.harness.adapter === "antigravity" && raw.auth !== "agy-login" && raw.auth !== "gemini-api-key") throw new Error("Antigravity requires agy-login or gemini-api-key authentication");
   if (target.harness.contextMode === "project" && !deepseek && raw.auth !== "claude-config") throw new Error("project context requires claude-config authentication");
   const model = text(raw.model, "backend.model");
   if (model === "configured" && raw.auth !== "claude-config") throw new Error("model configured is reserved for claude-config authentication");
@@ -95,6 +96,17 @@ export function validateBackend(target: Target): Backend {
     keys(raw, raw.auth === "cursor-login" ? ["auth", "model"] : ["auth", "model", "apiKeyEnv"], "Cursor backend");
     if (target.harness.adapter !== "cursor-agent") throw new Error("Cursor authentication requires Cursor Agent");
     if (raw.apiKeyEnv !== undefined) envName(raw.apiKeyEnv, "backend.apiKeyEnv");
+  } else if (raw.auth === "agy-login" || raw.auth === "gemini-api-key") {
+    keys(raw, raw.auth === "agy-login" ? ["auth", "model", "reasoningEffort"] : ["auth", "model", "apiKeyEnv", "baseURL", "reasoningEffort"], "Antigravity backend");
+    if (target.harness.adapter !== "antigravity") throw new Error("Antigravity authentication requires the antigravity adapter");
+    if (target.harness.contextMode === "project") throw new Error("Antigravity does not support project context");
+    if (raw.reasoningEffort !== undefined && (typeof raw.reasoningEffort !== "string" || !["low", "medium", "high", "xhigh", "max"].includes(raw.reasoningEffort))) throw new Error("Antigravity reasoningEffort must be low, medium, high, xhigh or max");
+    if (raw.apiKeyEnv !== undefined) envName(raw.apiKeyEnv, "backend.apiKeyEnv");
+    if (raw.baseURL !== undefined) {
+      const endpoint = text(raw.baseURL, "backend.baseURL");
+      const url = new URL(endpoint);
+      if (!["http:", "https:"].includes(url.protocol) || url.username || url.password || url.search || url.hash || endpoint.trim() !== endpoint) throw new Error("backend.baseURL must be an HTTP(S) endpoint without credentials, query or fragment");
+    }
   } else throw new Error("Unsupported built-in backend.auth");
   return { ...raw, model } as Backend;
 }

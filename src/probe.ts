@@ -50,7 +50,8 @@ export async function probe(input: ExecutionPlan, options: ProbeOptions = {}): P
     }
     if (options.checkLogin) {
       const backend = execution.request.target.backend;
-      if (backend.auth === "api-key" || backend.auth === "cursor-api-key") result.checks.push({ name: "login", status: "skipped", message: "API credentials are resolved only by run(); no provider request was made" });
+      if (backend.auth === "api-key" || backend.auth === "cursor-api-key" || backend.auth === "gemini-api-key") result.checks.push({ name: "login", status: "skipped", message: "API credentials are resolved only by run(); no provider request was made" });
+      else if (backend.auth === "agy-login") result.checks.push({ name: "login", status: "skipped", message: "Antigravity login is not probed; a headless run uses the CLI's cached Google login and fails during execution if it is missing" });
       else if (["chatgpt", "claude-subscription", "claude-config", "cursor-login"].includes(backend.auth)) {
         if (!versionPassed) result.checks.push({ name: "login", status: "skipped", message: "Login check skipped after executable compatibility check failed" });
         else try {

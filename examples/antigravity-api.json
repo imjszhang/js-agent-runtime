@@ -1,0 +1,20 @@
+{
+  "runId": "example-antigravity-api",
+  "workspace": "/absolute/path/to/staged-workspace",
+  "prompt": "Read the supplied instructions and create the requested draft inside this workspace.",
+  "target": {
+    "name": "antigravity-api",
+    "harness": {
+      "adapter": "antigravity",
+      "executable": "agy",
+      "permission": "workspace-write"
+    },
+    "backend": {
+      "auth": "gemini-api-key",
+      "model": "gemini-3.1-pro-high",
+      "apiKeyEnv": "GEMINI_API_KEY",
+      "baseURL": "https://generativelanguage.googleapis.com"
+    }
+  },
+  "timeoutMs": 600000
+}

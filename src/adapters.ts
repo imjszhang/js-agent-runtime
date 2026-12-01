@@ -7,6 +7,7 @@ import { mcpBridgeArgs, mcpTokenEnv, planMcpShell } from "./mcp.js";
 import { deepseekAdapter } from "./deepseek.js";
 import { opencodeAdapter } from "./opencode.js";
 import { cursorAdapter } from "./cursor.js";
+import { antigravityAdapter } from "./antigravity.js";
 import { overlaps, validateBackend } from "./validation.js";
 import type { Adapter, AdapterPlan, RunRequest } from "./types.js";
 
@@ -115,6 +116,7 @@ export const builtInAdapters: Adapter[] = [
   deepseekAdapter,
   opencodeAdapter,
   cursorAdapter,
+  antigravityAdapter,
   { id: "codex", version: "3", validate: target => { validateBackend(target); }, plan: (request, c) => codexPlan(request, c.stateDir), createParser: () => createParser("codex"), probeArgs: ["--version"] },
   { id: "claude-code", version: "3", validate: target => { validateBackend(target); }, plan: (request, c) => claudePlan(request, c.stateDir), createParser: () => createParser("claude-code"), probeArgs: ["--version"] },
 ];

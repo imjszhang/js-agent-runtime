@@ -2,7 +2,7 @@
 
 English | [简体中文](README.zh-CN.md)
 
-**Run Codex, Claude Code, DeepSeek Harness, OpenCode V2 and Cursor Agent from JavaScript or TypeScript.**
+**Run Codex, Claude Code, DeepSeek Harness, OpenCode V2, Cursor Agent and Antigravity CLI from JavaScript or TypeScript.**
 
 A Node.js library for running local AI coding agent CLIs through one `plan → probe → run` API. Choose an agent and its supported authentication mode, give it a workspace and a task, then consume structured events and a checked completion result.
 
@@ -12,7 +12,7 @@ A Node.js library for running local AI coding agent CLIs through one `plan → p
 
 Use it when your Node.js application needs to run an installed coding agent: a developer tool, a background task worker, a file-generation workflow, or a harness for comparing agent runs.
 
-- **One execution interface for five agents.** Integrate planning, readiness checks, streaming events and final results once. Each adapter handles its CLI's arguments and native output format.
+- **One execution interface for six agents.** Integrate planning, readiness checks, streaming events and final results once. Each adapter handles its CLI's arguments and native output format.
 - **Explicit authentication and provider routing.** Use supported API endpoints or existing native logins. The runtime validates each adapter's protocol and authentication combinations before execution.
 - **Execution controls and records.** Set deadlines, cancel with `AbortSignal`, bound output and optionally save redacted plans, events and results.
 - **Completion checks beyond exit code zero.** Adapters require native terminal evidence. Missing usage or cost stays unknown rather than being invented.
@@ -30,8 +30,9 @@ This is an execution library for existing agent CLIs. Install and authenticate t
 | **DeepSeek Harness (DSH)** | `deepseek-harness` | API key with Anthropic Messages | [API](examples/deepseek-api.json) |
 | **OpenCode V2** | `opencode` | API key with Chat Completions | [API](examples/opencode-api.json) |
 | **Cursor Agent** | `cursor-agent` | Cursor API key; macOS native login; Windows native login with explicit opt-in | [API](examples/cursor-api.json) · [Native login](examples/cursor-login.json) |
+| **Antigravity CLI** | `antigravity` | Gemini API key; cached Google login | [API](examples/antigravity-api.json) · [Google login](examples/antigravity-login.json) |
 
-Choose the adapter **and** its compatible backend. Switching the adapter name alone does not make authentication, model IDs or protocols interchangeable. Cursor uses its native service; OpenCode V1 is not supported. See [compatibility details](#built-in-compatibility) for requirements and CLI version constraints.
+Choose the adapter **and** its compatible backend. Switching the adapter name alone does not make authentication, model IDs or protocols interchangeable. Cursor uses its native service; OpenCode V1 is not supported. Antigravity does not use the Responses, Messages or Chat Completions fields. See [compatibility details](#built-in-compatibility) for requirements and CLI version constraints.
 
 Need another harness? Implement a trusted adapter with [`registerAdapter()`](#extensions-and-snapshots).
 
@@ -208,7 +209,7 @@ This preview is distributed as a pinned local tarball and has not been published
 
 The [agent overview](#supported-agents) lists supported authentication modes and examples. The sections below describe protocol, permission and version requirements.
 
-API backend fields: `auth`, `provider`, `model`, `protocol`, `baseURL`, `apiKeyEnv`; `reasoningEffort` supports Codex's existing values and Claude Code API values `low`, `high`, `max` (passed as `--effort`). It remains unsupported for Claude native modes, DeepSeek, OpenCode and Cursor. Native backends cannot include API provider fields. Claude's native default auth namespace preserves the real user HOME; explicitly setting `claudeConfigDir` selects that CLI namespace, including its Keychain behavior. Credentials remain owned by the native CLI. No code reads auth file contents. Authentication directory environment variables are not implicitly inherited; supply their backend fields explicitly. Claude subscription execution requires CLI 2.1.296 or newer and matching `claude.ai`/first-party login metadata. Its default namespace uses a protected macOS shell wrapper to block absolute user startup-file reads; other platforms require an explicitly selected `claudeConfigDir`. Claude subscription and ChatGPT costs remain `null`; native token-price estimates are not subscription bills.
+API backend fields: `auth`, `provider`, `model`, `protocol`, `baseURL`, `apiKeyEnv`; `reasoningEffort` supports Codex's existing values and Claude Code API values `low`, `high`, `max` (passed as `--effort`). It remains unsupported for Claude native modes, DeepSeek, OpenCode and Cursor. Antigravity has its own backends and accepts `low`, `medium`, `high`, `xhigh` or `max`. Native backends cannot include API provider fields. Claude's native default auth namespace preserves the real user HOME; explicitly setting `claudeConfigDir` selects that CLI namespace, including its Keychain behavior. Credentials remain owned by the native CLI. No code reads auth file contents. Authentication directory environment variables are not implicitly inherited; supply their backend fields explicitly. Claude subscription execution requires CLI 2.1.296 or newer and matching `claude.ai`/first-party login metadata. Its default namespace uses a protected macOS shell wrapper to block absolute user startup-file reads; other platforms require an explicitly selected `claudeConfigDir`. Claude subscription and ChatGPT costs remain `null`; native token-price estimates are not subscription bills.
 
 `claude-config` deliberately lets Claude Code load its existing **user** settings, including authentication and endpoint configuration. By default runtime uses `--setting-sources user`, preserves the real HOME (also with a custom `claudeConfigDir`), and supplies no API credential or endpoint override. It never inspects, copies, hashes, or serializes user settings. `model: 'configured'` is a reserved sentinel for this auth mode: it omits `--model` so the CLI chooses its configured/default model. An explicit model string still works. The run's `responseModel` records the model reported by native init/response events; planning cannot determine it. User settings remain live CLI-owned inputs, so a plan hash does not freeze them.
 
@@ -286,9 +287,21 @@ Optional Cursor-only harness fields:
 - `useCurrentUserHomeForLogin: true` preserves the user's HOME for the native login process; configuration/data/caches and standard tool shells remain isolated. API-key and version probes always use isolated HOME.
 - `nativeStallTimeoutMs` accepts 30,000–300,000 ms. This opt-in compatibility preload changes only the `2026.07.23-e383d2b` stall default after verifying the entry filename, full bundle SHA-256 and replacement anchors. It is not an official CLI option; the installation is never modified. A mismatch, including the `2026.10.22-27dcf5f` bundle, fails closed. The preload removes itself before tools run and does not extend the task's total deadline.
 
-Cursor captures the launch PATH when planning its shell wrapper; metadata and execution use that same PATH, so `options.env.PATH` does not replace it. Regenerate a plan after changing PATH. Cursor and OpenCode use a 4,000 ms termination grace by default, like DeepSeek; `terminationGraceMs` can override it. Portable tests use fake CLIs and local fixtures; real provider checks run separately as described below.
+Cursor captures the launch PATH when planning its shell wrapper; metadata and execution use that same PATH, so `options.env.PATH` does not replace it. Regenerate a plan after changing PATH. Cursor, OpenCode and Antigravity use a 4,000 ms termination grace by default, like DeepSeek; `terminationGraceMs` can override it. Portable tests use fake CLIs and local fixtures; real provider checks run separately as described below.
 
 The Windows shim source is `src/cursor-shell-win.cs`; rebuild its embedded executable with `npm run build:cursor-shell:win` on Windows (.NET Framework compiler), or `npm run build:cursor-shell:win -- --docker` on macOS/Linux. The Docker build uses the official Mono image and mounts only a temporary source/output directory. Commit the generated `src/cursor-shell-win-exe.ts` together with source changes. `npm run check:cursor-shell` (also part of `npm run check`) verifies the normalized source hash and embedded binary hash; this detects a stale generated snapshot, not reproducible compilation. Windows tests execute the shipped shim through real PowerShell to verify arguments, disabled profiles and tool directory isolation. A live Windows Cursor provider call remains unverified.
+
+### Antigravity CLI
+
+Use `adapter: 'antigravity'` with an installed `agy` executable and either `{auth: 'agy-login', model, reasoningEffort?}` or `{auth: 'gemini-api-key', model, apiKeyEnv?, baseURL?, reasoningEffort?}`. See the [API example](examples/antigravity-api.json) and the [Google login example](examples/antigravity-login.json). These are dedicated backends. `gemini-api-key` is not a Responses, Messages or Chat Completions protocol: the session settings set `modelProvider` to `gemini`, and the key is injected as `GEMINI_API_KEY` only when execution starts. `baseURL`, when set, becomes `GOOGLE_GEMINI_BASE_URL`. `agy-login` reuses a Google login cached by an interactive `agy` session. The CLI has no credential-free login status command, so `probe({checkLogin:true})` skips that check. A missing login fails during `run()`.
+
+The process is `agy --output-format stream-json --disable-slash-commands`, plus `--model`, an optional `--effort`, and `--settings` pointing at a temporary file. Print mode reads the prompt from the argument immediately after `--print`, so that flag is last. The plan also keeps the same prompt on stdin; current `agy` ignores plain stdin in print mode. Prompts longer than 100,000 bytes are rejected. `--print-timeout` follows `timeoutMs`. `reasoningEffort` must be one of `low`, `medium`, `high`, `xhigh` or `max` and must agree with the selected model slug.
+
+`read-only` passes `--sandbox --mode plan` and denies writes, commands, web and MCP in the session settings. `workspace-write` passes `--sandbox --mode accept-edits`, allows workspace reads and writes, and denies web, MCP and writes into the temporary state directory. Commands that need to leave the sandbox are not pre-approved. In headless mode an action that still requires approval is soft-denied: the process can exit 0 with `SUCCESS`. `bypass` passes `--dangerously-skip-permissions` and adds no session deny rules. It is not a filesystem boundary. Deny rules already stored under `~/.gemini` can still apply.
+
+Print mode cannot point `~/.gemini` at another directory. User skills, plugins, hooks, MCP servers and conversation data stay in scope. A workspace `.agents/hooks.json` can run even when that folder has never been trusted, and neither `--sandbox` nor a command deny stops those hooks. Nonempty `mcpServers` and `contextMode: 'project'` are rejected. The plan hash does not freeze this user-owned CLI state. Callers need a staged workspace they trust. Both modes keep the real user home so the CLI can find that state and, for Google login, the keychain.
+
+Success requires one `init` event, one `result` with `status: "SUCCESS"`, the same conversation ID, a working directory that matches the requested workspace, and exit 0. Events after that result fail the run. Usage copies the reported input, output, thinking and cache-read counters. `cost` stays `null`. `responseModel` is the model on `init` when the CLI sends one. No Antigravity CLI version is pinned. Windows execution and Gemini API-key authentication remain unverified.
 
 ## Live smoke checks
 
@@ -310,6 +323,8 @@ Cursor used `useHttp1ForAgent: true`, `useCurrentUserHomeForLogin: true` and `na
 
 On 2026-10-24, one live attempt also passed on native Windows (10.0.26100 x64, Node.js 24.22.1): Claude Code `2.1.309` (native `claude.exe`), `claude-config` with the configured model (reported `claude-opus-5-5`) and `bypass` permission. Probes passed, the agent used Glob/Read/Write, the output file and unchanged input were verified, and it exited with code zero. No other adapter was tried on Windows.
 
+On 2026-12-01, one live macOS `workspace-write` attempt passed for Antigravity CLI `1.5.20` with `agy-login` and requested `gemini-4-neon-low` (the reported model matched). The agent made six tool calls, wrote `result.json` with the correct nonce and sum, left `input.json` unchanged, returned the final marker and exited with code zero. The Node process inherited its standard `HTTPS_PROXY`. API-key authentication was not part of that run.
+
 ## Development and distribution
 
 ```sh
@@ -323,7 +338,7 @@ On Windows, tests whose fake CLIs are shebang scripts are skipped with that reas
 
 An optional `npm run test:sandbox` invokes the installed Codex sandbox in temporary fake repositories (API and native-login plans, read-only and workspace-write). It never requests a model or reads credentials. It is intentionally separate from the portable fake test suite.
 
-Portable tests cover strict validation, auth isolation, all five built-in routes using fake agents, terminal parsing, redaction, observer errors, output limits, timeout/cancel and child cleanup, extension registration, snapshots and metadata probes. New cases cover OpenCode export reconciliation, Cursor startup/permission/authentication checks, Claude partial output and unknown accounting, native preflight deadlines and subscription cost semantics. Config-mode regressions verify that planning performs no configuration reads, native settings remain unchanged, the configured model is inherited and its actual init value recorded, bypass arguments/scrub behavior are explicit, Codex and Claude subscription targets reject bypass, and native auth directories cannot overlap the workspace. Build produces `dist/*.js` and `dist/*.d.ts`; npm packages include only dist, schema, examples and documentation. Consumers should pin a package version or verified tarball; a local source link is for development only. No registry publication is performed by these commands.
+Portable tests cover strict validation, auth isolation, all six built-in routes using fake agents, terminal parsing, redaction, observer errors, output limits, timeout/cancel and child cleanup, extension registration, snapshots and metadata probes. New cases cover OpenCode export reconciliation, Cursor startup/permission/authentication checks, Claude partial output and unknown accounting, native preflight deadlines, subscription cost semantics, and Antigravity print-mode plans, session settings and stream-json results. Config-mode regressions verify that planning performs no configuration reads, native settings remain unchanged, the configured model is inherited and its actual init value recorded, bypass arguments/scrub behavior are explicit, Codex and Claude subscription targets reject bypass, and native auth directories cannot overlap the workspace. Build produces `dist/*.js` and `dist/*.d.ts`; npm packages include only dist, schema, examples and documentation. Consumers should pin a package version or verified tarball; a local source link is for development only. No registry publication is performed by these commands.
 
 ## License
 

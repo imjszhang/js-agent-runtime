@@ -5,7 +5,11 @@ during 0.x development, breaking changes increment the minor version.
 
 ## [Unreleased]
 
-- Refresh the English README with an agent overview, quick start and platform validation summary; add a complete Simplified Chinese README with language links and include it in future npm packages.
+## [0.3.0] - 2026-12-01
+
+- Add an Antigravity CLI adapter for headless `agy` print mode, with cached Google login, Gemini API keys, per-run permission settings and stream-json results. User state under `~/.gemini` cannot be isolated. On 2026-12-01, one macOS `workspace-write` call with CLI `1.5.20`, `agy-login` and `gemini-4-neon-low` passed through the inherited HTTPS proxy. Windows execution and API-key authentication remain unverified.
+- Include the previously unpublished MCP preview listed under 0.2.3-mcp.1. Maintenance releases through 0.2.4 do not contain it.
+- Refresh the English README with an agent overview, quick start and platform validation summary; add a complete Simplified Chinese README with language links and include both in the npm package.
 
 ## [0.2.3-mcp.1] - 2026-11-14 (unpublished preview)
 

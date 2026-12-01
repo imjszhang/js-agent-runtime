@@ -1,0 +1,63 @@
+import path from "node:path";
+import { homedir } from "node:os";
+import { createAntigravityParser } from "./antigravity-parser.js";
+import { overlaps, validateBackend } from "./validation.js";
+import type { Adapter, AdapterPlan, RunRequest } from "./types.js";
+
+/** One argv string stays under Linux MAX_ARG_STRLEN (131072). Print mode does not read plain stdin. */
+export const ANTIGRAVITY_PROMPT_MAX_BYTES = 100_000;
+
+function rulePath(value: string, label: string): string {
+  if (/[()*?\u0000-\u001f\u007f]/u.test(value)) throw new Error(`${label} contains characters Antigravity permission rules cannot express`);
+  return value;
+}
+
+function settings(request: RunRequest, stateDir: string, apiKey: boolean): Record<string, unknown> {
+  const permission = request.target.harness.permission;
+  const common = { disableSlashCommands: true, ...(apiKey ? { modelProvider: "gemini" } : {}) };
+  if (permission === "bypass") return { ...common, toolPermission: "always-proceed" };
+  const workspace = rulePath(request.workspace, "workspace");
+  const network = ["mcp(*)", "read_url(*)", "execute_url(*)", "download_url(*)"];
+  if (permission === "read-only") return {
+    ...common, agentMode: "plan", toolPermission: "request-review", enableTerminalSandbox: true, allowNonWorkspaceAccess: false,
+    permissions: { allow: [`read_file(${workspace})`], deny: ["write_file(*)", "command(*)", ...network] },
+  };
+  const state = rulePath(stateDir, "stateDir");
+  return {
+    ...common, agentMode: "accept-edits", toolPermission: "proceed-in-sandbox", enableTerminalSandbox: true, allowNonWorkspaceAccess: false,
+    permissions: {
+      allow: [`read_file(${workspace})`, `write_file(${workspace})`],
+      deny: [`write_file(${state})`, ...network],
+    },
+  };
+}
+
+export function planAntigravity(request: RunRequest, stateDir: string): AdapterPlan {
+  const backend = validateBackend(request.target);
+  if (backend.auth !== "agy-login" && backend.auth !== "gemini-api-key") throw new Error("Antigravity requires agy-login or gemini-api-key authentication");
+  if (overlaps(stateDir, request.workspace)) throw new Error("Antigravity stateDir must not overlap workspace");
+  if (Buffer.byteLength(request.prompt) > ANTIGRAVITY_PROMPT_MAX_BYTES) throw new Error(`Antigravity print mode takes the prompt as one argument and rejects prompts over ${ANTIGRAVITY_PROMPT_MAX_BYTES} bytes`);
+  const apiKey = backend.auth === "gemini-api-key";
+  const bypass = request.target.harness.permission === "bypass";
+  const settingsPath = path.join(stateDir, "antigravity-settings.json");
+  const seconds = Math.max(1, Math.ceil(request.timeoutMs / 1000));
+  const args = ["--output-format", "stream-json", "--disable-slash-commands", "--model", backend.model];
+  if (backend.reasoningEffort !== undefined) args.push("--effort", backend.reasoningEffort);
+  if (bypass) args.push("--dangerously-skip-permissions");
+  else args.push("--sandbox", "--mode", request.target.harness.permission === "read-only" ? "plan" : "accept-edits");
+  // `--print` consumes the next argv element. Every other flag stays before it.
+  // stdin repeats the prompt so the plan retains it; print mode ignores plain stdin.
+  args.push("--settings", settingsPath, "--print-timeout", `${seconds}s`, "--print", request.prompt);
+  const env: Record<string, string> = { HOME: homedir(), USERPROFILE: homedir(), NO_COLOR: "1", GIT_CEILING_DIRECTORIES: request.workspace };
+  if (backend.auth === "gemini-api-key" && backend.baseURL !== undefined) env.GOOGLE_GEMINI_BASE_URL = backend.baseURL.replace(/\/+$/u, "");
+  return {
+    files: [{ path: settingsPath, content: JSON.stringify(settings(request, stateDir, apiKey), null, 2) + "\n", mode: 0o600 }],
+    process: { executable: request.target.harness.executable, args, cwd: request.workspace, stdin: request.prompt, env },
+    ...(apiKey ? { credential: { ref: backend.apiKeyEnv ?? "GEMINI_API_KEY", envVar: "GEMINI_API_KEY" } } : {}),
+  };
+}
+
+export const antigravityAdapter: Adapter = {
+  id: "antigravity", version: "1", validate: target => { validateBackend(target); },
+  plan: (request, context) => planAntigravity(request, context.stateDir), createParser: createAntigravityParser, probeArgs: ["--version"],
+};
