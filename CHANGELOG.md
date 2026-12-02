@@ -5,6 +5,10 @@ during 0.x development, breaking changes increment the minor version.
 
 ## [Unreleased]
 
+## [0.3.1] - 2026-12-02
+
+- Fix the trusted publishing workflow test on Windows by accepting CRLF line endings while retaining its OIDC permission and token safety checks. The release workflow and runtime behavior are unchanged.
+
 ## [0.3.0] - 2026-12-01
 
 - Add an Antigravity CLI adapter for headless `agy` print mode, with cached Google login, Gemini API keys, per-run permission settings and stream-json results. User state under `~/.gemini` cannot be isolated. On 2026-12-01, one macOS `workspace-write` call with CLI `1.5.20`, `agy-login` and `gemini-4-neon-low` passed through the inherited HTTPS proxy. Windows execution and API-key authentication remain unverified.
