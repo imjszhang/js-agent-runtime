@@ -163,11 +163,11 @@ test('publication verification rejects unexpected bytes immediately', async t =>
 
 for (const ref of ['refs/heads/main', 'refs/heads/release/0.2']) test(`supports exact authorized source ${ref}`, t => { const f=fixture(t); f.env.GITHUB_REF=ref; assert.equal(verifyRelease(f).version,f.pkg.version); });
 
-test('workflow defaults to preparation and grants OIDC only to explicit publishing', () => {
-  const workflow = fs.readFileSync(new URL('../.github/workflows/publish.yml', import.meta.url), 'utf8');
+for (const [name, newline] of [['LF', '\n'], ['CRLF', '\r\n']]) test(`workflow defaults to preparation and grants OIDC only to explicit publishing with ${name}`, () => {
+  const workflow = fs.readFileSync(new URL('../.github/workflows/publish.yml', import.meta.url), 'utf8').replace(/\r?\n/g, newline);
   assert.match(workflow, /workflow_dispatch:/);
   assert.match(workflow, /default: false/);
-  const [prepare, publish] = workflow.split('\n  publish:\n');
+  const [prepare, publish] = workflow.split(/\r?\n  publish:\r?\n/);
   assert.ok(publish);
   assert.doesNotMatch(prepare, /id-token: write/);
   assert.match(publish, /if: \$\{\{ inputs.publish \}\}/);
