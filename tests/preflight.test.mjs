@@ -109,7 +109,7 @@ test('Codex credential-store selection is shared by login metadata and execution
 
 test('version and login checks share the task and probe deadlines', { skip: fakeCliSkip },async t=>{
   const f=await fixture(t,'claude-code','claude-subscription');
-  const env={...f.env,FAKE_VERSION_DELAY:'300',FAKE_LOGIN_DELAY:'300'};
+  const env={...f.env,FAKE_VERSION_DELAY:'100',FAKE_LOGIN_DELAY:'600'};
   const r=await run(plan({...f.request,timeoutMs:500}),{...f.options,env});
   assert.equal(r.status,'timed_out',r.error);assert.ok(r.durationMs<1300);await noExecution(f);
   assert.deepEqual((await traces(f)).map(x=>x.phase),['version','login']);
