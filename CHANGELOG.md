@@ -8,6 +8,7 @@ during 0.x development, breaking changes increment the minor version.
 ## [0.3.1] - 2026-12-02
 
 - Fix the trusted publishing workflow test on Windows by accepting CRLF line endings while retaining its OIDC permission and token safety checks. The release workflow and runtime behavior are unchanged.
+- Make the preflight deadline regression test reliably reach the login phase on macOS Node 24.
 
 ## [0.3.0] - 2026-12-01
 
