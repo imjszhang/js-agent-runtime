@@ -5,6 +5,10 @@ during 0.x development, breaking changes increment the minor version.
 
 ## [Unreleased]
 
+## [0.3.2] - 2026-12-05
+
+- Support Cursor CLI `2026.12.04-3564be9` with Cursor adapter version 3. Verified native login and a read-only file task on macOS.
+
 ## [0.3.1] - 2026-12-02
 
 - Fix the trusted publishing workflow test on Windows by accepting CRLF line endings while retaining its OIDC permission and token safety checks. The release workflow and runtime behavior are unchanged.
