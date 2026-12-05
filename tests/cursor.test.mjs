@@ -66,6 +66,7 @@ test('Cursor rejects provider routing, foreign auth/options, path patterns and u
   for (const nativeStallTimeoutMs of [29_999, 300_001, 30_000.5, NaN]) assert.throws(() => plan(request({ nativeStallTimeoutMs })));
   assert.throws(() => plan({ ...request(), workspace: '/tmp/pattern[workspace]' }), /pattern/);
   assert.doesNotThrow(() => assertCursorAgentVersion(`${CURSOR_AGENT_VERSION}\n`));
+  assert.doesNotThrow(() => assertCursorAgentVersion("2026.12.04-3564be9"));
   assert.doesNotThrow(() => assertCursorAgentVersion(`${CURSOR_AGENT_VERSIONS[1]}\n`));
   assert.throws(() => assertCursorAgentVersion('2026.07.24-other'), /reviewed version/);
   const other = request(); other.target.harness.adapter = 'codex'; other.target.harness.useHttp1ForAgent = true;
