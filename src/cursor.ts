@@ -33,12 +33,12 @@ export function cursorCommonArgs(): string[] {
 }
 
 /** Returns references and state locations only; never reads native credentials. */
-export function cursorEnvironment(stateDir: string, auth: CursorAuth, useCurrentUserHomeForLogin = false): Record<string, string> {
+export function cursorEnvironment(stateDir: string, auth: CursorAuth, useCurrentUserHomeForLogin?: boolean): Record<string, string> {
   const home = absolute(stateDir, "Cursor stateDir");
   if (auth !== "cursor-login" && auth !== "cursor-api-key") throw new Error("Unsupported Cursor authentication mode");
   if (auth === "cursor-login" && process.platform !== "darwin" && process.platform !== "win32") throw new Error("Cursor native login requires macOS Keychain or Windows user credentials; use cursor-api-key on other POSIX platforms");
   if (auth === "cursor-login" && process.platform === "win32" && !useCurrentUserHomeForLogin) throw new Error("Cursor native login on Windows requires harness.useCurrentUserHomeForLogin; the runtime does not copy the user credential file");
-  const realHome = auth === "cursor-login" && useCurrentUserHomeForLogin;
+  const realHome = auth === "cursor-login" && (useCurrentUserHomeForLogin ?? process.platform === "darwin");
   return {
     HOME: realHome ? homedir() : home,
     USERPROFILE: realHome ? homedir() : home,
@@ -150,7 +150,7 @@ export function planCursor(request: RunRequest, stateDir: string): AdapterPlan {
 }
 
 export const cursorAdapter: Adapter = {
-  id: "cursor-agent", version: "3", validate: target => { validateCursorBackend(target); },
+  id: "cursor-agent", version: "4", validate: target => { validateCursorBackend(target); },
   plan: (request, context) => planCursor(request, context.stateDir), createParser: createCursorParser,
   probeArgs: [...cursorCommonArgs(), "--version"],
 };

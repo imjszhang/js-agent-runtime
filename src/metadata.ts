@@ -81,8 +81,8 @@ export function loginVerdict(execution: ExecutionPlan, result: ProcessResult): {
   } catch { /* An explicit, structurally valid native verdict is required. */ }
   const message = backend.auth === "cursor-login"
     ? passed ? "Native Cursor reports complete login credentials; subscription and remote access are not verified"
-      : process.platform === "darwin" && !execution.request.target.harness.useCurrentUserHomeForLogin
-        ? "Native Cursor did not confirm complete login credentials; set harness.useCurrentUserHomeForLogin: true on macOS to access the user login keychain"
+      : process.platform === "darwin" && execution.request.target.harness.useCurrentUserHomeForLogin === false
+        ? "Native Cursor did not confirm complete login credentials; omit harness.useCurrentUserHomeForLogin or set it to true on macOS to access the user login keychain"
         : "Native Cursor did not confirm complete login credentials"
     : backend.auth === "claude-config"
       ? passed ? "Local Claude CLI reports loggedIn=true using user settings; endpoint and model compatibility are not verified" : "Local Claude CLI did not confirm configured authentication"

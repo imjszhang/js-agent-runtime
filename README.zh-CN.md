@@ -275,16 +275,16 @@ CLI 元数据已针对 Codex `0.163.0-alpha.10.2` 和 Claude Code `2.1.296` 检�
 
 ### Cursor Agent
 
-使用 `adapter: 'cursor-agent'`、独立安装的 `cursor-agent` 或 `agent` CLI，以及 `{auth: 'cursor-login', model}` 或 `{auth: 'cursor-api-key', model, apiKeyEnv?}`。Cursor 使用自身原生服务，因此拒绝 provider/protocol/baseURL 字段；默认 Key 引用是 `CURSOR_API_KEY`。参见 [API 示例](examples/cursor-api.json)和[原生登录示例](examples/cursor-login.json)。原生登录支持 macOS Keychain（通常需要设置 `useCurrentUserHomeForLogin: true`，以便访问 `~/Library/Keychains/login.keychain-db`）；在 Windows 上，设置 `useCurrentUserHomeForLogin` 后可使用用户配置目录中的凭据文件。API Key 使用隔离的内存凭据存储。本库不执行登录／登出，也不复制凭据。在 Windows 上，`harness.executable` 必须指向版本目录的 `node.exe`，由适配器传入同目录的 `index.js`，不能指向 `agent.cmd`。
+使用 `adapter: 'cursor-agent'`、独立安装的 `cursor-agent` 或 `agent` CLI，以及 `{auth: 'cursor-login', model}` 或 `{auth: 'cursor-api-key', model, apiKeyEnv?}`。Cursor 使用自身原生服务，因此拒绝 provider/protocol/baseURL 字段；默认 Key 引用是 `CURSOR_API_KEY`。参见 [API 示例](examples/cursor-api.json)和[原生登录示例](examples/cursor-login.json)。原生登录支持 macOS Keychain（默认保留当前用户 `HOME`，使 `~/Library/Keychains/login.keychain-db` 开箱可用）；在 Windows 上，设置 `useCurrentUserHomeForLogin: true` 后可使用用户配置目录中的凭据文件。API Key 使用隔离的内存凭据存储。本库不执行登录／登出，也不复制凭据。在 Windows 上，`harness.executable` 必须指向版本目录的 `node.exe`，由适配器传入同目录的 `index.js`，不能指向 `agent.cmd`。
 
-已审查的构建为 `2026.07.23-e383d2b`、`2026.10.22-27dcf5f` 和 `2026.12.04-3564be9`。Cursor 适配器版本 3 增加十二月构建支持，旧计划需要重新生成。版本探测使用原始 CLI、隔离 HOME，且不传 Key 或预加载程序。登录状态确认的是凭据存在，不是订阅使用权限。所有执行都会拒绝工作区根目录中存在 `.cursor` 条目的情况。成功结果要求初始化会话、工作区／认证来源匹配，存在一个成功终结结果，并正常退出。原生用量可能含有生成的零占位值或遗漏重试，init 模型只是显示标签，因此汇总的 `usage`、`cost` 和 `responseModel` 保持 `null`。
+已审查的构建为 `2026.07.23-e383d2b`、`2026.10.22-27dcf5f` 和 `2026.12.04-3564be9`。Cursor 适配器版本 4 将 macOS `cursor-login` 默认设为保留当前用户 `HOME`，旧计划需要重新生成。版本探测使用原始 CLI、隔离 HOME，且不传 Key 或预加载程序。登录状态确认的是凭据存在，不是订阅使用权限。所有执行都会拒绝工作区根目录中存在 `.cursor` 条目的情况。成功结果要求初始化会话、工作区／认证来源匹配，存在一个成功终结结果，并正常退出。原生用量可能含有生成的零占位值或遗漏重试，init 模型只是显示标签，因此汇总的 `usage`、`cost` 和 `responseModel` 保持 `null`。
 
 标准权限使用明确工具集合并启用原生沙箱，只读权限使用 ask 模式。POSIX 上受信任的 bash/zsh 包装程序跳过启动文件，移除工具凭据，同时保留标准代理变量。Windows 上将 `powershell.exe` 和 `pwsh.exe` 垫片置于 PATH 前端，清理凭据类变量，将 `HOME`、`USERPROFILE`、`APPDATA`、`LOCALAPPDATA`、`HOMEDRIVE` 和 `HOMEPATH` 重设为临时状态，并通过 `-NoProfile` 运行 Windows PowerShell。父级 Cursor 登录进程保留显式选择的用户目录。传入 PowerShell 的参数会保留反斜杠、引号和 Unicode。Node 无法在不借助 shell 的情况下启动 `.cmd` 垫片，因此这里使用原生可执行文件，但仍无法拦截 CLI 通过绝对路径启动的 shell。`permission: 'bypass'` 显式使用 `--force` 并禁用沙箱，保留原生 shell/PATH，不提供文件系统隔离。任何模式都不会自动批准 MCP。原生账号／团队插件、hooks、托管技能和祖先上下文仍可能被加载。文件读取工具并未统一受 shell 沙箱约束，因此不保证读取仅限工作区。
 
 Cursor 专用的可选 harness 字段：
 
 - `useHttp1ForAgent: true` 选择原生 HTTP/1.1 传输设置。
-- `useCurrentUserHomeForLogin: true` 为原生登录进程保留用户 HOME；`cli-config.json`（通过 `CURSOR_CONFIG_DIR`）、数据／缓存和标准工具 shell 仍保持隔离。由于 Cursor CLI 从 `HOME/.cursor/sandbox.json` 读取用户级沙箱配置，启用该选项后不会加载临时 `stateDir/.cursor/sandbox.json`，而会使用宿主 `~/.cursor/sandbox.json`（若存在）。API Key 和版本探测始终使用隔离 HOME。
+- `useCurrentUserHomeForLogin` 控制原生登录进程是否保留当前用户的 `HOME`／`USERPROFILE`。在 macOS 上，`cursor-login` 默认按 `true` 处理以开箱访问钥匙串（可显式设为 `false` 以隔离 `HOME`）；在 Windows 上，`cursor-login` 仍要求显式设置 `useCurrentUserHomeForLogin: true`。即使保留真实 `HOME`，`cli-config.json`（通过 `CURSOR_CONFIG_DIR`）、数据／缓存和标准工具 shell 仍保持隔离。由于 Cursor CLI 从 `HOME/.cursor/sandbox.json` 读取用户级沙箱配置，保留真实 `HOME` 时不会加载临时 `stateDir/.cursor/sandbox.json`，而会使用宿主 `~/.cursor/sandbox.json`（若存在）。API Key 和版本探测始终使用隔离 HOME。
 - `nativeStallTimeoutMs` 接受 30,000–300,000 毫秒。此兼容性预加载功能需要显式启用，且只在核对入口文件名、完整 bundle SHA-256 和替换锚点后，修改 `2026.07.23-e383d2b` 的默认停滞超时。它不是官方 CLI 选项，不会修改安装文件。如果不匹配（包括 `2026.10.22-27dcf5f` 和 `2026.12.04-3564be9` bundle），会拒绝执行。预加载程序会在工具运行前移除自身，也不会延长任务总截止时间。
 
 Cursor 在规划 shell 包装程序时捕获启动 PATH；元数据检查和执行都使用该 PATH，因此 `options.env.PATH` 不会替换它。PATH 变化后需要重新生成计划。Cursor、OpenCode 和 Antigravity 与 DeepSeek 一样，默认使用 4,000 毫秒终止宽限期，可通过 `terminationGraceMs` 覆盖。可移植测试使用模拟 CLI 和本地测试数据；真实服务验证单独执行，见下文。

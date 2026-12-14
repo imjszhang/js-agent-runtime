@@ -5,8 +5,9 @@ during 0.x development, breaking changes increment the minor version.
 
 ## [Unreleased]
 
-- Improve Cursor Agent failure diagnostics: ensure empty stream error or failed result payloads fall back to non-empty error messages, and guide macOS `cursor-login` failures toward `harness.useCurrentUserHomeForLogin: true` when the user login keychain is hidden by isolated `HOME`.
-- Add Cursor Agent regression tests for `stderr` CLI tip notices, fail-closed `stdout` preambles, the `agent` executable alias, and `2026.12.04-3564be9` stream events; clarify macOS `useCurrentUserHomeForLogin` and `sandbox.json` behavior in READMEs.
+- Default macOS `cursor-login` to preserving the current user's `HOME` / `USERPROFILE` when `harness.useCurrentUserHomeForLogin` is omitted so macOS Keychain works out of the box (matching `claude-subscription` and `agy-login`), while keeping `cursor-api-key` and version probes isolated, Windows explicit opt-in required, and explicit macOS `useCurrentUserHomeForLogin: false` supported with an actionable failure diagnostic. Cursor adapter version is now 4; recreate older plans.
+- Improve Cursor Agent stream parser diagnostics so empty stream error or failed result payloads fall back to non-empty error messages.
+- Add Cursor Agent regression tests for default macOS real-HOME login, explicit opt-out diagnostics, `stderr` CLI tip notices, fail-closed `stdout` preambles, the `agent` executable alias, and `2026.12.04-3564be9` stream events; document the `HOME/.cursor/sandbox.json` caveat in READMEs.
 
 ## [0.3.2] - 2026-12-05
 

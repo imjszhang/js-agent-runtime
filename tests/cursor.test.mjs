@@ -106,12 +106,18 @@ test('Windows Cursor launches node.exe with the sibling index.js', { skip: proce
   assert.equal(shell.env.SHELL, undefined);
 });
 
-test('Cursor login retains current HOME only by explicit opt-in and reports safe metadata', { skip: process.platform !== 'darwin' }, () => {
-  const r = request({ useCurrentUserHomeForLogin: true }, { auth: 'cursor-login' });
-  const p = plan(r), metadata = cursorLoginProcess(r, '/tmp/cursor-account');
-  assert.equal(p.process.env.HOME, os.homedir()); assert.equal(metadata.env.HOME, os.homedir());
+test('Cursor login defaults to current HOME on macOS, allows explicit opt-out and reports safe metadata', { skip: process.platform !== 'darwin' }, () => {
+  const r = request({}, { auth: 'cursor-login' });
+  const p = plan(r), metadata = cursorLoginProcess(r, '/tmp/cursor-account'), version = cursorVersionProcess(r, '/tmp/cursor-version');
+  assert.equal(p.adapter.version, '4');
+  assert.equal(p.process.env.HOME, os.homedir()); assert.equal(p.process.env.USERPROFILE, os.homedir());
+  assert.equal(metadata.env.HOME, os.homedir()); assert.equal(metadata.env.USERPROFILE, os.homedir());
+  assert.equal(version.env.HOME, path.resolve('/tmp/cursor-version'));
   assert.equal(p.process.env.CURSOR_CONFIG_DIR, path.join(p.stateDir, '.cursor')); assert.equal(p.credential, undefined);
-  assert.equal(cursorEnvironment('/tmp/cursor-account', 'cursor-login').HOME, '/tmp/cursor-account');
+  assert.equal(cursorEnvironment('/tmp/cursor-account', 'cursor-login').HOME, os.homedir());
+  assert.equal(cursorEnvironment('/tmp/cursor-account', 'cursor-login', false).HOME, '/tmp/cursor-account');
+  assert.equal(plan(request({ useCurrentUserHomeForLogin: false }, { auth: 'cursor-login' })).process.env.HOME, plan(request({ useCurrentUserHomeForLogin: false }, { auth: 'cursor-login' })).stateDir);
+  assert.equal(cursorEnvironment('/tmp/cursor-account', 'cursor-api-key').HOME, '/tmp/cursor-account');
   const status = parseCursorAccountStatus(JSON.stringify({ status: 'authenticated', isAuthenticated: true, hasAccessToken: true, hasRefreshToken: true, email: 'hidden@example.com', accessToken: 'never-return' }));
   assert.deepEqual(status, { auth: 'cursor-login', credentialPresent: true, verified: false });
   assert.equal(JSON.stringify(status).includes('hidden'), false);
@@ -252,18 +258,18 @@ test('Cursor native login is checked before execution and incomplete login never
   assert.equal(r.status, 'failed'); await assert.rejects(access(path.join(f.request.workspace, 'artifact.txt')));
   assert.equal(JSON.stringify(r).includes('must-not-emit'), false);
   if (process.platform === 'darwin') {
-    assert.match(r.error, /useCurrentUserHomeForLogin/);
-    const withHome = await fixture(t, 'cursor-login');
-    withHome.request.target.harness.useCurrentUserHomeForLogin = true;
-    const p = await probe(plan(withHome.request), { checkExecutable: true, checkLogin: true, env: { FAKE_SCENARIO: 'absent' } });
+    assert.equal(r.error, 'Native Cursor did not confirm complete login credentials');
+    const isolated = await fixture(t, 'cursor-login');
+    isolated.request.target.harness.useCurrentUserHomeForLogin = false;
+    const p = await probe(plan(isolated.request), { checkExecutable: true, checkLogin: true, env: { FAKE_SCENARIO: 'absent' } });
     assert.equal(p.ok, false);
-    assert.equal(p.checks[1].message, 'Native Cursor did not confirm complete login credentials');
+    assert.match(p.checks[1].message, /useCurrentUserHomeForLogin/);
   }
 });
 
 test('Cursor tolerates stderr CLI tip notices, fails closed on stdout preambles, and accepts the agent command alias', async t => {
   const f = await fixture(t, process.platform === 'linux' ? 'cursor-api-key' : 'cursor-login');
-  if (process.platform !== 'linux') f.request.target.harness.useCurrentUserHomeForLogin = true;
+  if (process.platform === 'win32') f.request.target.harness.useCurrentUserHomeForLogin = true;
   if (process.platform !== 'win32') {
     const alias = path.join(f.root, 'agent');
     await symlink(f.request.target.harness.executable, alias);
