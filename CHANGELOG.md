@@ -5,6 +5,9 @@ during 0.x development, breaking changes increment the minor version.
 
 ## [Unreleased]
 
+- Improve Cursor Agent failure diagnostics: ensure empty stream error or failed result payloads fall back to non-empty error messages, and guide macOS `cursor-login` failures toward `harness.useCurrentUserHomeForLogin: true` when the user login keychain is hidden by isolated `HOME`.
+- Add Cursor Agent regression tests for `stderr` CLI tip notices, fail-closed `stdout` preambles, the `agent` executable alias, and `2026.12.04-3564be9` stream events; clarify macOS `useCurrentUserHomeForLogin` and `sandbox.json` behavior in READMEs.
+
 ## [0.3.2] - 2026-12-05
 
 - Support Cursor CLI `2026.12.04-3564be9` with Cursor adapter version 3. Verified native login and a read-only file task on macOS.
