@@ -25,7 +25,7 @@
           "additionalProperties": false,
           "required": ["adapter", "executable", "permission"],
           "properties": {
-            "adapter": {"enum": ["codex", "claude-code", "deepseek-harness", "opencode", "cursor-agent", "antigravity"]},
+            "adapter": {"enum": ["codex", "claude-code", "deepseek-harness", "opencode", "cursor-agent", "antigravity", "pi"]},
             "executable": {"$ref": "#/$defs/line"},
             "permission": {"enum": ["read-only", "workspace-write", "bypass"]},
             "contextMode": {"enum": ["snapshot", "project"]},
@@ -35,7 +35,7 @@
           }
         },
         "backend": {
-          "oneOf": [
+          "anyOf": [
             {"$ref": "#/$defs/codexApi"},
             {"$ref": "#/$defs/claudeApi"},
             {"$ref": "#/$defs/chatgpt"},
@@ -45,7 +45,9 @@
             {"$ref": "#/$defs/cursorLogin"},
             {"$ref": "#/$defs/cursorApi"},
             {"$ref": "#/$defs/antigravityLogin"},
-            {"$ref": "#/$defs/antigravityApi"}
+            {"$ref": "#/$defs/antigravityApi"},
+            {"$ref": "#/$defs/piApi"},
+            {"$ref": "#/$defs/piConfig"}
           ]
         }
       },
@@ -81,6 +83,12 @@
                   "harness": {"properties": {"adapter": {"const": "antigravity"}}},
                   "backend": {"oneOf": [{"$ref": "#/$defs/antigravityLogin"}, {"$ref": "#/$defs/antigravityApi"}]}
                 }
+              },
+              {
+                "properties": {
+                  "harness": {"properties": {"adapter": {"const": "pi"}}},
+                  "backend": {"oneOf": [{"$ref": "#/$defs/piApi"}, {"$ref": "#/$defs/piConfig"}]}
+                }
               }
             ]
           }
@@ -108,6 +116,10 @@
         {
           "if": {"properties": {"harness": {"properties": {"adapter": {"const": "antigravity"}}}}},
           "then": {"properties": {"backend": {"oneOf": [{"$ref": "#/$defs/antigravityLogin"}, {"$ref": "#/$defs/antigravityApi"}]}}}
+        },
+        {
+          "if": {"properties": {"harness": {"properties": {"adapter": {"const": "pi"}}}}},
+          "then": {"properties": {"backend": {"oneOf": [{"$ref": "#/$defs/piApi"}, {"$ref": "#/$defs/piConfig"}]}}}
         },
         {
           "if": {
@@ -247,6 +259,35 @@
         "baseURL": {"$ref": "#/$defs/endpoint"},
         "reasoningEffort": {"$ref": "#/$defs/antigravityEffort"}
       }
+    },
+    "piEffort": {"enum": ["none", "minimal", "low", "medium", "high", "xhigh", "max"]},
+    "piApi": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["auth", "model", "provider", "protocol", "baseURL", "apiKeyEnv"],
+      "properties": {
+        "auth": {"const": "api-key"},
+        "model": {"$ref": "#/$defs/explicitModel"},
+        "provider": {"$ref": "#/$defs/name"},
+        "protocol": {"enum": ["responses", "anthropic-messages", "chat-completions"]},
+        "baseURL": {"$ref": "#/$defs/endpoint"},
+        "apiKeyEnv": {"$ref": "#/$defs/envName"},
+        "reasoningEffort": {"$ref": "#/$defs/piEffort"}
+      }
+    },
+    "piConfig": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["auth", "model"],
+      "properties": {
+        "auth": {"const": "pi-config"},
+        "model": {"$ref": "#/$defs/line"},
+        "provider": {"$ref": "#/$defs/name"},
+        "piAgentDir": {"$ref": "#/$defs/absolutePath"},
+        "reasoningEffort": {"$ref": "#/$defs/piEffort"}
+      },
+      "if": {"properties": {"model": {"const": "configured"}}},
+      "then": {"not": {"required": ["provider"]}}
     }
   }
 }

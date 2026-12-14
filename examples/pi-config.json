@@ -1,0 +1,19 @@
+{
+  "runId": "example-pi-config",
+  "workspace": "/absolute/path/to/staged-workspace",
+  "prompt": "Read the supplied instructions and create the requested draft inside this workspace.",
+  "target": {
+    "name": "pi-config",
+    "harness": {
+      "adapter": "pi",
+      "executable": "pi",
+      "permission": "workspace-write"
+    },
+    "backend": {
+      "auth": "pi-config",
+      "model": "configured",
+      "reasoningEffort": "medium"
+    }
+  },
+  "timeoutMs": 600000
+}

@@ -31,6 +31,7 @@
     "test:live": "npm run build && node scripts/live-smoke.mjs",
     "test:sandbox": "npm run build && node tests/native-sandbox.mjs",
     "test:deepseek-native": "npm run build && node tests/native-deepseek.mjs",
+    "test:pi-native": "npm run build && node tests/native-pi.mjs",
     "prepack": "npm run build",
     "check:version": "node scripts/version.mjs --check",
     "build:cursor-shell:win": "node scripts/build-cursor-shell-win.mjs",

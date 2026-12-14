@@ -15,7 +15,7 @@ import type { ExecutionPlan, RunOptions, RunResult, RuntimeEvent, EventType } fr
 export function operationalEnvironment(env: Record<string, string> = {}): Record<string, string> {
   for (const [key, value] of Object.entries(env)) {
     envName(key, "env key");
-    if (/KEY|TOKEN|SECRET|PASSWORD|CREDENTIAL|AUTH|^HOME$|^USERPROFILE$|^XDG_|^CODEX_|^CLAUDE_|^ANTHROPIC_|^OPENAI_|^DSH_|^DEEPSEEK_|^CURSOR_|^AGENT_CLI_|^OPENCODE_|^AGENTS_HOME$|^GOOGLE_GEMINI_|^AGY_|^JS_AGENT_RUNTIME_API_KEY$|^NODE_OPTIONS$|^NODE_PATH$|^NODE_COMPILE_CACHE$|^SHELL$|^ZDOTDIR$|^BASH_ENV$|^ENV$|^LD_|^DYLD_/iu.test(key)) throw new Error(`Protected environment override: ${key}`);
+    if (/KEY|TOKEN|SECRET|PASSWORD|CREDENTIAL|AUTH|^HOME$|^USERPROFILE$|^XDG_|^CODEX_|^CLAUDE_|^ANTHROPIC_|^OPENAI_|^DSH_|^DEEPSEEK_|^CURSOR_|^AGENT_CLI_|^OPENCODE_|^AGENTS_HOME$|^GOOGLE_GEMINI_|^AGY_|^PI_|^JS_AGENT_RUNTIME_API_KEY$|^NODE_OPTIONS$|^NODE_PATH$|^NODE_COMPILE_CACHE$|^SHELL$|^ZDOTDIR$|^BASH_ENV$|^ENV$|^LD_|^DYLD_/iu.test(key)) throw new Error(`Protected environment override: ${key}`);
     if (typeof value !== "string" || value.includes("\0")) throw new Error(`Invalid environment value: ${key}`);
   }
   return { ...env };
@@ -25,7 +25,7 @@ async function newDirectory(directory: string): Promise<void> {
   await mkdir(directory, { mode: 0o700 });
 }
 export async function prepareStateDirectories(env: Record<string, string>, stateDir: string): Promise<void> {
-  for (const key of ["HOME", "USERPROFILE", "CODEX_HOME", "CLAUDE_CONFIG_DIR", "DSH_HOME", "AGENTS_HOME", "XDG_CONFIG_HOME", "XDG_CACHE_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "CLAUDE_CODE_TMPDIR", "CURSOR_CONFIG_DIR", "CURSOR_DATA_DIR", "NODE_COMPILE_CACHE", "OPENCODE_CONFIG_DIR"]) {
+  for (const key of ["HOME", "USERPROFILE", "CODEX_HOME", "CLAUDE_CONFIG_DIR", "DSH_HOME", "AGENTS_HOME", "XDG_CONFIG_HOME", "XDG_CACHE_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "CLAUDE_CODE_TMPDIR", "CURSOR_CONFIG_DIR", "CURSOR_DATA_DIR", "NODE_COMPILE_CACHE", "OPENCODE_CONFIG_DIR", "PI_CODING_AGENT_DIR"]) {
     const directory = env[key];
     if (directory && path.resolve(directory).startsWith(`${path.resolve(stateDir)}${path.sep}`)) await mkdir(directory, { recursive: true, mode: 0o700 });
   }
@@ -59,7 +59,8 @@ export async function run(input: ExecutionPlan, options: RunOptions = {}): Promi
       if (overlaps(realState, workspace)) throw new Error("Resolved stateDir overlaps workspace");
       const backend = request.target.backend;
       const authDirectory = backend.auth === "chatgpt" ? execution.process.env.CODEX_HOME
-        : backend.auth === "claude-subscription" || backend.auth === "claude-config" ? execution.process.env.CLAUDE_CONFIG_DIR ?? path.join(execution.process.env.HOME!, ".claude") : undefined;
+        : backend.auth === "claude-subscription" || backend.auth === "claude-config" ? execution.process.env.CLAUDE_CONFIG_DIR ?? path.join(execution.process.env.HOME!, ".claude")
+        : backend.auth === "pi-config" ? execution.process.env.PI_CODING_AGENT_DIR : undefined;
       if (authDirectory) {
         const resolvedAuth = await realpath(authDirectory).catch((cause: NodeJS.ErrnoException) => { if (cause.code === "ENOENT") return path.resolve(authDirectory); throw cause; });
         if (overlaps(resolvedAuth, workspace) || overlaps(resolvedAuth, realState)) throw new Error("Resolved authentication directory overlaps workspace or temporary state");
@@ -102,7 +103,7 @@ export async function run(input: ExecutionPlan, options: RunOptions = {}): Promi
           try { await access("/usr/bin/sandbox-exec", constants.X_OK); await access("/bin/bash", constants.X_OK); }
           catch { throw new Error("Default Claude subscription isolation requires executable sandbox-exec and /bin/bash"); }
         }
-        if (["chatgpt", "claude-subscription", "cursor-login"].includes(backend.auth)) {
+        if (["chatgpt", "claude-subscription", "cursor-login"].includes(backend.auth) || (backend.auth === "pi-config" && backend.model !== "configured")) {
           const verdict = loginVerdict(execution, await invokeMetadata("login"));
           if (!verdict.passed) throw new Error(verdict.message);
         }
@@ -135,7 +136,7 @@ export async function run(input: ExecutionPlan, options: RunOptions = {}): Promi
         const processResult = await runProcess({ ...execution.process, env: processEnv }, {
           signal: controller.signal, timeoutMs: remaining, maxOutputBytes: request.maxOutputBytes,
           // These CLIs grant managed shells three seconds to close on SIGTERM.
-          terminationGraceMs: request.terminationGraceMs ?? (["deepseek-harness", "opencode", "cursor-agent", "antigravity"].includes(adapter.id) ? 4000 : undefined),
+          terminationGraceMs: request.terminationGraceMs ?? (["deepseek-harness", "opencode", "cursor-agent", "antigravity", "pi"].includes(adapter.id) ? 4000 : undefined),
           onLine: (stream, line) => {
             if (logDir) appendFileSync(path.join(logDir, `${stream}.log`), redactor.text(line) + "\n", { mode: 0o600 });
             if (!line.trim()) return;

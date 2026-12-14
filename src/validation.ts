@@ -46,7 +46,7 @@ export function validateTarget(value: unknown): Target {
   const raw = record(value, "target"); keys(raw, ["name", "harness", "backend"], "target");
   const h = record(raw.harness, "harness"); keys(h, ["adapter", "executable", "permission", "contextMode", "useHttp1ForAgent", "nativeStallTimeoutMs", "useCurrentUserHomeForLogin"], "harness");
   if (h.permission !== "read-only" && h.permission !== "workspace-write" && h.permission !== "bypass") throw new Error("harness.permission must be read-only, workspace-write or bypass");
-  if (h.permission === "bypass" && h.adapter !== "claude-code" && h.adapter !== "deepseek-harness" && h.adapter !== "cursor-agent" && h.adapter !== "antigravity") throw new Error("bypass permission is only supported by Claude Code, DeepSeek Harness, Cursor Agent or Antigravity");
+  if (h.permission === "bypass" && h.adapter !== "claude-code" && h.adapter !== "deepseek-harness" && h.adapter !== "cursor-agent" && h.adapter !== "antigravity" && h.adapter !== "pi") throw new Error("bypass permission is only supported by Claude Code, DeepSeek Harness, Cursor Agent, Antigravity or Pi");
   if (h.contextMode !== undefined && (typeof h.contextMode !== "string" || !["snapshot", "project"].includes(h.contextMode))) throw new Error("Invalid harness.contextMode");
   if (h.contextMode === "project" && h.adapter !== "claude-code" && h.adapter !== "deepseek-harness") throw new Error("project context requires Claude Code or DeepSeek Harness");
   for (const key of ["useHttp1ForAgent", "nativeStallTimeoutMs", "useCurrentUserHomeForLogin"] as const) {
@@ -64,9 +64,10 @@ export function validateBackend(target: Target): Backend {
   if (target.harness.adapter === "opencode" && raw.auth !== "api-key") throw new Error("OpenCode requires api-key authentication");
   if (target.harness.adapter === "cursor-agent" && raw.auth !== "cursor-login" && raw.auth !== "cursor-api-key") throw new Error("Cursor Agent requires native cursor-login or cursor-api-key authentication");
   if (target.harness.adapter === "antigravity" && raw.auth !== "agy-login" && raw.auth !== "gemini-api-key") throw new Error("Antigravity requires agy-login or gemini-api-key authentication");
+  if (target.harness.adapter === "pi" && raw.auth !== "api-key" && raw.auth !== "pi-config") throw new Error("Pi requires api-key or pi-config authentication");
   if (target.harness.contextMode === "project" && !deepseek && raw.auth !== "claude-config") throw new Error("project context requires claude-config authentication");
   const model = text(raw.model, "backend.model");
-  if (model === "configured" && raw.auth !== "claude-config") throw new Error("model configured is reserved for claude-config authentication");
+  if (model === "configured" && raw.auth !== "claude-config" && raw.auth !== "pi-config") throw new Error("model configured is reserved for claude-config or pi-config authentication");
   if (target.harness.permission === "bypass" && target.harness.adapter === "claude-code" && raw.auth !== "claude-config" && raw.auth !== "api-key") throw new Error("Claude bypass permission requires claude-config or api-key authentication");
   const effort = (): void => { if (raw.reasoningEffort !== undefined && (typeof raw.reasoningEffort !== "string" || !["none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"].includes(raw.reasoningEffort))) throw new Error("Unsupported reasoningEffort"); };
   if (raw.auth === "api-key") {
@@ -75,11 +76,18 @@ export function validateBackend(target: Target): Backend {
     const endpoint = text(raw.baseURL, "backend.baseURL");
     const url = new URL(endpoint);
     if (!["http:", "https:"].includes(url.protocol) || url.username || url.password || url.search || url.hash || endpoint.trim() !== endpoint) throw new Error("backend.baseURL must be an HTTP(S) endpoint without credentials, query or fragment");
-    const protocol = target.harness.adapter === "codex" ? "responses" : target.harness.adapter === "opencode" ? "chat-completions" : "anthropic-messages";
-    if (raw.protocol !== protocol) throw new Error(`${target.harness.adapter} requires ${protocol}`);
+    if (target.harness.adapter === "pi") {
+      if (raw.protocol !== "responses" && raw.protocol !== "anthropic-messages" && raw.protocol !== "chat-completions") throw new Error("Pi api-key protocol must be responses, anthropic-messages or chat-completions");
+    } else {
+      const protocol = target.harness.adapter === "codex" ? "responses" : target.harness.adapter === "opencode" ? "chat-completions" : "anthropic-messages";
+      if (raw.protocol !== protocol) throw new Error(`${target.harness.adapter} requires ${protocol}`);
+    }
     if (raw.reasoningEffort !== undefined && target.harness.adapter !== "codex") {
-      if (target.harness.adapter !== "claude-code") throw new Error("reasoningEffort is only supported by Codex or Claude Code API backends");
-      if (!["low", "high", "max"].includes(String(raw.reasoningEffort))) throw new Error("Claude Code API reasoningEffort must be low, high or max");
+      if (target.harness.adapter === "claude-code") {
+        if (!["low", "high", "max"].includes(String(raw.reasoningEffort))) throw new Error("Claude Code API reasoningEffort must be low, high or max");
+      } else if (target.harness.adapter === "pi") {
+        if (!["none", "minimal", "low", "medium", "high", "xhigh", "max"].includes(String(raw.reasoningEffort))) throw new Error("Pi reasoningEffort must be none, minimal, low, medium, high, xhigh or max");
+      } else throw new Error("reasoningEffort is only supported by Codex, Claude Code API or Pi backends");
     }
     effort();
   } else if (raw.auth === "chatgpt") {
@@ -107,6 +115,15 @@ export function validateBackend(target: Target): Backend {
       const url = new URL(endpoint);
       if (!["http:", "https:"].includes(url.protocol) || url.username || url.password || url.search || url.hash || endpoint.trim() !== endpoint) throw new Error("backend.baseURL must be an HTTP(S) endpoint without credentials, query or fragment");
     }
+  } else if (raw.auth === "pi-config") {
+    keys(raw, ["auth", "model", "provider", "piAgentDir", "reasoningEffort"], "Pi config backend");
+    if (target.harness.adapter !== "pi") throw new Error("pi-config requires the pi adapter");
+    if (raw.provider !== undefined) {
+      if (model === "configured") throw new Error("backend.provider cannot be combined with model configured");
+      name(raw.provider, "backend.provider");
+    }
+    if (raw.piAgentDir !== undefined) absolute(raw.piAgentDir, "backend.piAgentDir");
+    if (raw.reasoningEffort !== undefined && (typeof raw.reasoningEffort !== "string" || !["none", "minimal", "low", "medium", "high", "xhigh", "max"].includes(raw.reasoningEffort))) throw new Error("Pi reasoningEffort must be none, minimal, low, medium, high, xhigh or max");
   } else throw new Error("Unsupported built-in backend.auth");
   return { ...raw, model } as Backend;
 }
