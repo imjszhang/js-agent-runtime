@@ -2,10 +2,11 @@ import path from "node:path";
 import { homedir } from "node:os";
 import { nativeCodexProviderConfig } from "./codex-native.js";
 import { assertCursorAgentVersion, cursorVersionProcess, cursorLoginProcess, parseCursorAccountStatus } from "./cursor.js";
+import { piAuthCheckArgs } from "./pi.js";
 import type { ExecutionPlan, ProcessPlan } from "./types.js";
 import type { ProcessResult } from "./process.js";
 
-export const builtInIds = new Set(["codex", "claude-code", "deepseek-harness", "opencode", "cursor-agent", "antigravity"]);
+export const builtInIds = new Set(["codex", "claude-code", "deepseek-harness", "opencode", "cursor-agent", "antigravity", "pi"]);
 
 /** Metadata never receives a provider credential or a tool-shell preload. */
 export function metadataProcess(execution: ExecutionPlan, stateDir: string, kind: "version" | "login", args?: string[]): ProcessPlan {
@@ -27,6 +28,11 @@ export function metadataProcess(execution: ExecutionPlan, stateDir: string, kind
     env.HOME = stateDir; env.USERPROFILE = stateDir;
     if (execution.adapter.id === "codex") env.CODEX_HOME = path.join(stateDir, "codex-version");
     if (execution.adapter.id === "claude-code") env.CLAUDE_CONFIG_DIR = path.join(stateDir, "claude-version");
+    if (execution.adapter.id === "pi") {
+      env.PI_CODING_AGENT_DIR = path.join(stateDir, "pi-version");
+      env.PI_OFFLINE = "1";
+      env.PI_SKIP_VERSION_CHECK = "1";
+    }
   }
   let command = args ?? ["--version"];
   if (kind === "login" && backend.auth === "chatgpt") {
@@ -44,6 +50,12 @@ export function metadataProcess(execution: ExecutionPlan, stateDir: string, kind
     command = [...(backend.auth === "claude-config" ? [] : ["--safe-mode", "--restricted"]),
       "--strict-mcp-config", "--mcp-config", '{"mcpServers":{}}', "--setting-sources", backend.auth === "claude-config" ? "user" : "",
       "--settings", '{"disableAllHooks":true}', "auth", "status", "--json"];
+  } else if (kind === "login" && backend.auth === "pi-config") {
+    const checkArgs = piAuthCheckArgs(request);
+    if (!checkArgs) throw new Error("Pi login check requires an explicit model");
+    env.HOME = stateDir; env.USERPROFILE = stateDir;
+    env.PI_OFFLINE = "1"; env.PI_SKIP_VERSION_CHECK = "1";
+    command = checkArgs;
   }
   return { executable: execution.process.executable, args: command, cwd: stateDir, stdin: "", env };
 }
@@ -77,14 +89,20 @@ export function loginVerdict(execution: ExecutionPlan, result: ProcessResult): {
       passed = data.loggedIn === true && (backend.auth === "claude-config"
         ? data.configDirectory === undefined || directoryMatches
         : data.authMethod === "claude.ai" && data.apiProvider === "firstParty" && directoryMatches);
+    } else if (backend.auth === "pi-config") {
+      const data = JSON.parse(result.stdout) as Record<string, unknown>;
+      const providerMatches = typeof backend.provider !== "string" || data.provider === backend.provider;
+      passed = data.status === "ready" && typeof data.provider === "string" && data.provider.length > 0 && providerMatches;
     }
   } catch { /* An explicit, structurally valid native verdict is required. */ }
   const message = backend.auth === "cursor-login"
     ? passed ? "Native Cursor reports complete login credentials; subscription and remote access are not verified" : "Native Cursor did not confirm complete login credentials"
     : backend.auth === "claude-config"
       ? passed ? "Local Claude CLI reports loggedIn=true using user settings; endpoint and model compatibility are not verified" : "Local Claude CLI did not confirm configured authentication"
-      : backend.auth === "chatgpt"
-        ? passed ? "Native CLI reports ChatGPT login" : "Native CLI did not confirm ChatGPT login"
-        : passed ? "Native CLI reports Claude subscription login" : "Native CLI did not confirm Claude subscription login";
+      : backend.auth === "pi-config"
+        ? passed ? "Native Pi CLI reports provider authentication is ready; remote access and model compatibility are not verified" : "Native Pi CLI did not confirm provider authentication"
+        : backend.auth === "chatgpt"
+          ? passed ? "Native CLI reports ChatGPT login" : "Native CLI did not confirm ChatGPT login"
+          : passed ? "Native CLI reports Claude subscription login" : "Native CLI did not confirm Claude subscription login";
   return { passed, message };
 }

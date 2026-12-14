@@ -2,7 +2,7 @@
 
 [English](README.md) | 简体中文
 
-**通过 JavaScript 或 TypeScript 调用 Codex、Claude Code、DeepSeek Harness、OpenCode V2、Cursor Agent 和 Antigravity CLI。**
+**通过 JavaScript 或 TypeScript 调用 Codex、Claude Code、DeepSeek Harness、OpenCode V2、Cursor Agent、Antigravity CLI 和 Pi Agent。**
 
 这是一个 Node.js 库，用统一的 `plan → probe → run` API 执行本机 AI 编程 Agent CLI。选择 Agent 及其支持的认证方式，指定工作区和任务，即可接收结构化事件和经过校验的执行结果。
 
@@ -12,7 +12,7 @@
 
 当 Node.js 应用需要调用已安装的编程 Agent 时，可以使用本库，例如开发工具、后台任务执行器、文件生成流程，或用于比较不同 Agent 执行结果的测试工具。
 
-- **六种 Agent，一套执行接口。** 统一接入执行计划、就绪检查、流式事件和最终结果，各适配器负责对应 CLI 的参数及原生输出格式。
+- **七种 Agent，一套执行接口。** 统一接入执行计划、就绪检查、流式事件和最终结果，各适配器负责对应 CLI 的参数及原生输出格式。
 - **明确的认证和服务路由。** 使用受支持的 API 端点或已有原生登录。运行时在执行前校验适配器的协议与认证组合。
 - **执行控制和记录。** 设置超时，通过 `AbortSignal` 取消，限制输出大小，并按需保存脱敏后的计划、事件和结果。
 - **不只依赖退出码判断完成。** 适配器要求原生 CLI 给出任务完成证据；缺失的用量或费用保持未知，不进行推算补全。
@@ -31,6 +31,7 @@ Node.js **20+** · **ESM** · **TypeScript 类型声明** · **零生产依赖**
 | **OpenCode V2** | `opencode` | API Key（Chat Completions 协议） | [API](examples/opencode-api.json) |
 | **Cursor Agent** | `cursor-agent` | Cursor API Key；macOS 原生登录；Windows 原生登录需显式启用 | [API](examples/cursor-api.json) · [原生登录](examples/cursor-login.json) |
 | **Antigravity CLI** | `antigravity` | Gemini API Key；已缓存的 Google 登录 | [API](examples/antigravity-api.json) · [Google 登录](examples/antigravity-login.json) |
+| **Pi Agent** | `pi` | API Key（Responses / Anthropic Messages / Chat Completions 协议）；已有 Pi 配置（`pi-config`） | [API](examples/pi-api.json) · [用户配置](examples/pi-config.json) |
 
 需要同时选择适配器**及与其兼容的后端**。仅替换适配器名称，并不能让认证、模型 ID 或协议互换。Cursor 使用自身原生服务；不支持 OpenCode V1。Antigravity 不使用 Responses、Messages 或 Chat Completions 字段。具体要求及 CLI 版本约束见[兼容性说明](#兼容性说明)。
 
@@ -209,7 +210,7 @@ Claude 保留严格 MCP 配置和既有文件权限，只在显式启用 MCP 时
 
 [Agent 概览](#支持的-agent)列出了支持的认证方式和示例。以下说明协议、权限和版本要求。
 
-API 后端字段包括 `auth`、`provider`、`model`、`protocol`、`baseURL` 和 `apiKeyEnv`；`reasoningEffort` 支持 Codex 的现有取值，以及 Claude Code API 的 `low`、`high`、`max`（通过 `--effort` 传入）。Claude 原生模式、DeepSeek、OpenCode 和 Cursor 均不支持该字段。Antigravity 使用自己的后端，接受 `low`、`medium`、`high`、`xhigh` 或 `max`。原生后端不能包含 API 服务商字段。Claude 原生默认认证命名空间保留真实用户 HOME；显式设置 `claudeConfigDir` 会选择该 CLI 命名空间，包括对应 Keychain 行为。凭据始终由原生 CLI 管理，本库不读取认证文件内容。认证目录环境变量不会隐式继承，需通过对应后端字段显式提供。Claude 订阅执行要求 CLI 2.1.296 或更新版本，且登录元数据匹配 `claude.ai`／第一方服务。默认命名空间使用受保护的 macOS shell 包装程序，阻止通过绝对路径读取用户启动文件；其他平台需要显式指定 `claudeConfigDir`。Claude 订阅和 ChatGPT 的费用保持为 `null`；原生 token 价格估算不等于订阅账单。
+API 后端字段包括 `auth`、`provider`、`model`、`protocol`、`baseURL` 和 `apiKeyEnv`；`reasoningEffort` 支持 Codex 的现有取值、Claude Code API 的 `low`、`high`、`max`（通过 `--effort` 传入），以及 Pi 的 `none`、`minimal`、`low`、`medium`、`high`、`xhigh`、`max`（映射为 `--thinking`，其中 `none` → `off`）。Claude 原生模式、DeepSeek、OpenCode 和 Cursor 均不支持该字段。Antigravity 使用自己的后端，接受 `low`、`medium`、`high`、`xhigh` 或 `max`。原生后端不能包含 API 服务商字段。Claude 原生默认认证命名空间保留真实用户 HOME；显式设置 `claudeConfigDir` 会选择该 CLI 命名空间，包括对应 Keychain 行为。凭据始终由原生 CLI 管理，本库不读取认证文件内容。认证目录环境变量不会隐式继承，需通过对应后端字段显式提供。Claude 订阅执行要求 CLI 2.1.296 或更新版本，且登录元数据匹配 `claude.ai`／第一方服务。默认命名空间使用受保护的 macOS shell 包装程序，阻止通过绝对路径读取用户启动文件；其他平台需要显式指定 `claudeConfigDir`。Claude 订阅和 ChatGPT 的费用保持为 `null`；原生 token 价格估算不等于订阅账单。
 
 `claude-config` 会有意允许 Claude Code 加载已有的**用户设置**，包括认证和端点配置。默认使用 `--setting-sources user`，保留真实 HOME（自定义 `claudeConfigDir` 时同样如此），且不覆盖 API 凭据或端点。它不会检查、复制、计算哈希或序列化用户设置。`model: 'configured'` 是此认证模式的保留值：省略 `--model`，让 CLI 使用已配置／默认模型；也可以显式指定模型字符串。执行结果中的 `responseModel` 记录原生 init/response 事件报告的模型，规划阶段无法确定。用户设置仍是由 CLI 管理的实时输入，不会被计划哈希冻结。
 
@@ -303,6 +304,22 @@ Windows 垫片源码位于 `src/cursor-shell-win.cs`；在 Windows 上使用 `np
 
 成功结果要求一次 `init`、一次 `status` 为 `SUCCESS` 的 `result`、一致的对话 ID、与请求一致的工作目录，以及退出码 0。该结果之后再出现事件会使本次运行失败。用量照录报告的输入、输出、思考和缓存读取计数。`cost` 保持 `null`。`responseModel` 取 `init` 中的模型（如果 CLI 提供）。没有固定 Antigravity CLI 版本。Windows 执行和 Gemini API Key 认证尚未验证。
 
+### Pi Agent
+
+使用 `adapter: 'pi'`、已安装的 `pi` 可执行文件（`@earendil-works/pi-coding-agent`，已针对 `1.10.0` 审查），以及 `auth: 'api-key'` 或 `{auth: 'pi-config', model, provider?, piAgentDir?, reasoningEffort?}`。参见 [API 示例](examples/pi-api.json)和[用户配置示例](examples/pi-config.json)。
+
+`auth: 'api-key'` 使用隔离的临时 `--agent-dir`（`PI_CODING_AGENT_DIR`），内含生成的 `models.json` 和 `settings.json`，并隔离 `HOME`/`XDG_*`，关闭自动重试（`retry.enabled: false`）、缓存预热（`cacheWarming: 'off'`）及项目自动信任（`defaultProjectTrust: 'never'`）。支持全部三种内置协议（`responses` → `openai-responses`、`anthropic-messages` → `anthropic-messages`、`chat-completions` → `openai-completions`），对 `anthropic-messages` 会剥离末尾 `/v1`（与 Claude Code 一致）。Key 仅在执行时注入 `JS_AGENT_RUNTIME_API_KEY`，在 `models.json` 中以 `$JS_AGENT_RUNTIME_API_KEY` 引用。`reasoningEffort` 支持 `none`（`--thinking off`）、`minimal`、`low`、`medium`、`high`、`xhigh` 或 `max`，拒绝 `ultra`。
+
+`auth: 'pi-config'` 将 `--agent-dir` 指向 `backend.piAgentDir`（默认 `~/.pi/agent`），不修改、复制或清理该目录，并拒绝与工作区或临时状态目录重叠。可指定显式 `model`（及可选 `provider`），或使用 `model: 'configured'`（不可与 `provider` 同时指定）由 Pi 的代理目录设置决定默认模型。使用显式模型时，`probe({checkLogin:true})` 与 `run()` 预检会以 `PI_OFFLINE=1` 且不传凭据的方式执行 `pi --agent-dir <dir> auth check [--provider <provider>] --model <model> --json --no-refresh`，只返回就绪结论；使用 `model: 'configured'` 时，`probe({checkLogin:true})` 会跳过该检查（因为 `pi auth check` 需要显式 provider 或 model，且运行时不会读取用户配置文件）。用户设置、`auth.json` 与 `models.json` 仍是由 CLI 持有的实时输入，不会被计划哈希冻结。
+
+两种认证均运行 `pi --mode json --no-session --offline --no-extensions --no-mcp --no-skills --no-prompt-templates --no-themes --no-context-files --no-approve`，提示词通过 stdin 传入。非空 `mcpServers` 与 `contextMode: 'project'` 会被拒绝。Pi 默认使用 4,000 毫秒的 `terminationGraceMs`。
+
+Pi **没有内置操作系统或文件系统沙箱**。`read-only` 通过 `--tools read,grep,find,ls` 移除所有写入、编辑和 shell 工具（文件读取仍受操作系统用户权限而非沙箱约束）。`workspace-write` 启用 `read`、`edit`、`write`、`grep`、`find`、`ls` 及平台 shell（POSIX 为 `bash`，Windows 为 `powershell`），并通过 `--no-extensions --extension <stateDir>/pi-runtime/guard.mjs` 仅加载单个运行时生成的扩展：一方面通过 `spawnHook` 从 shell 工具环境中移除凭据类变量（`JS_AGENT_RUNTIME_API_KEY`、`PI_CODING_AGENT_DIR`、`*KEY*`、`*TOKEN*`、`*SECRET*`、`*PASSWORD*`、`*CREDENTIAL*`、`*AUTH*`），另一方面限制 `write`/`edit` 工具路径必须位于工作区内（包含 `@` 前缀、`~` 展开、符号链接目标以及运行时状态／认证目录拦截）。**`bash`/`powershell` 执行的 shell 命令不受操作系统沙箱限制**，仍以当前操作系统用户权限访问文件系统和网络。`bypass` 允许不受限的 `write`/`edit` 与 shell 路径，但仍会清理 shell 工具环境中的凭据类变量。
+
+成功完成要求：与请求工作区匹配的 `session` 头、最终助手消息 `stopReason: "stop"`、`agent_end`（`willRetry: false`）、`agent_settled`（`aborted: false`）、`agent_settled` 后无多余事件，且退出码为 0。由于 `pi --mode json` 在助手 `error`、`aborted`、`length` 或 `deferred` 终止原因下仍可能以退出码 0 退出，非 `stop` 终态都会判定为失败。用量累加已完成的轮次（`inputTokens = input + cacheRead + cacheWrite`，`outputTokens = output`，`cachedInputTokens = cacheRead`，`reasoningTokens = reasoning ?? null`）；若出现有输出却报零 token、工具内嵌套用量或压缩用量导致统计不完整，汇总用量保持 `null`。`cost` 保持 `null`（自定义模型输出合成零费用，目录定价估算不是真实账单）。`responseModel` 记录服务商返回的 `responseModel`，未提供时回退到助手消息的实际 `model`。
+
+`npm run test:pi-native` 使用已安装的 `pi` CLI（通过 `JS_AGENT_RUNTIME_PI_EXECUTABLE` 指定）和假 Key 访问本机回环模拟服务，覆盖 `read-only`、`workspace-write`（含越界写／符号链接拦截与 shell 凭据清理）、`bypass`、三种 API 协议，以及 `pi-config` 登录探测与 `model: 'configured'` 执行，不调用付费服务商也不接触 `~/.pi`。真实付费服务调用与 Windows 执行尚未验证。
+
 ## 真实调用验证
 
 `npm run test:live -- --config /absolute/path/to/targets.json --output /absolute/path/to/new-check-directory` 会发起真实模型调用。配置格式为 `{ "targets": [/* Target objects */], "timeoutMs": 180000 }`；输出目录必须尚不存在，其父目录必须已经存在。请提供已安装的可执行文件路径、原生登录，或对应名称的 API Key 环境变量。脚本不会加载 `.env` 或安装 CLI。
@@ -338,7 +355,7 @@ Windows 会跳过使用 shebang 脚本作为模拟 CLI 的测试，并注明原�
 
 可选的 `npm run test:sandbox` 会在临时模拟仓库中调用已安装的 Codex 沙箱，检查 API 和原生登录计划的只读／工作区写入模式，不请求模型，也不读取凭据。它独立于可移植的模拟测试套件。
 
-可移植测试覆盖严格校验、认证隔离、使用模拟 Agent 的六种内置路由、终结事件解析、脱敏、观察者异常、输出上限、超时／取消和子进程清理、扩展注册、快照以及元数据探测。新增用例覆盖 OpenCode 导出结果核对、Cursor 启动／权限／认证检查、Claude 部分输出和未知用量处理、原生预检截止时间、订阅费用语义，以及 Antigravity 打印模式计划、本次 settings 和 stream-json 结果。配置模式回归验证规划阶段不读取配置、原生设置不变、继承配置模型并记录实际 init 模型值、bypass 参数／清理行为明确、Codex 和 Claude 订阅目标拒绝 bypass，以及原生认证目录不能与工作区重叠。构建产出 `dist/*.js` 和 `dist/*.d.ts`；npm 包仅包含 dist、schema、示例和文档。使用方应固定包版本或经过验证的 tarball，本地源码链接仅用于开发。这些命令不会向注册表发布包。
+可移植测试覆盖严格校验、认证隔离、使用模拟 Agent 的七种内置路由、终结事件解析、脱敏、观察者异常、输出上限、超时／取消和子进程清理、扩展注册、快照以及元数据探测。新增用例覆盖 OpenCode 导出结果核对、Cursor 启动／权限／认证检查、Claude 部分输出和未知用量处理、原生预检截止时间、订阅费用语义、Antigravity 打印模式计划／本次 settings／stream-json 结果，以及 Pi 的 API/配置计划、JSON 流结算语义与扩展隔离／探测校验。配置模式回归验证规划阶段不读取配置、原生设置不变、继承配置模型并记录实际 init 模型值、bypass 参数／清理行为明确、Codex 和 Claude 订阅目标拒绝 bypass，以及原生认证目录不能与工作区重叠。构建产出 `dist/*.js` 和 `dist/*.d.ts`；npm 包仅包含 dist、schema、示例和文档。使用方应固定包版本或经过验证的 tarball，本地源码链接仅用于开发。这些命令不会向注册表发布包。
 
 ## 许可证
 

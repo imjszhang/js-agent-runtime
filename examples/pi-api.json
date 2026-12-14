@@ -1,0 +1,23 @@
+{
+  "runId": "example-pi-api",
+  "workspace": "/absolute/path/to/staged-workspace",
+  "prompt": "Read the supplied instructions and create the requested draft inside this workspace.",
+  "target": {
+    "name": "pi-api",
+    "harness": {
+      "adapter": "pi",
+      "executable": "pi",
+      "permission": "workspace-write"
+    },
+    "backend": {
+      "auth": "api-key",
+      "provider": "openai",
+      "model": "REQUIRED_MODEL_ID",
+      "protocol": "responses",
+      "baseURL": "https://api.openai.com/v1",
+      "apiKeyEnv": "OPENAI_API_KEY",
+      "reasoningEffort": "medium"
+    }
+  },
+  "timeoutMs": 600000
+}

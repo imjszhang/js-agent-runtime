@@ -16,7 +16,10 @@ export type CursorApiBackend = { auth: "cursor-api-key"; model: string; apiKeyEn
 export type AntigravityEffort = "low" | "medium" | "high" | "xhigh" | "max";
 export type AntigravityLoginBackend = { auth: "agy-login"; model: string; reasoningEffort?: AntigravityEffort };
 export type AntigravityApiBackend = { auth: "gemini-api-key"; model: string; apiKeyEnv?: string; baseURL?: string; reasoningEffort?: AntigravityEffort };
-export type Backend = ApiBackend | CodexLoginBackend | ClaudeLoginBackend | ClaudeConfigBackend | CursorLoginBackend | CursorApiBackend | AntigravityLoginBackend | AntigravityApiBackend;
+export type PiEffort = "none" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max";
+/** configured deliberately leaves model selection to Pi's agent-directory settings. */
+export type PiConfigBackend = { auth: "pi-config"; model: string; provider?: string; piAgentDir?: string; reasoningEffort?: PiEffort };
+export type Backend = ApiBackend | CodexLoginBackend | ClaudeLoginBackend | ClaudeConfigBackend | CursorLoginBackend | CursorApiBackend | AntigravityLoginBackend | AntigravityApiBackend | PiConfigBackend;
 export type Harness = {
   adapter: string; executable: string; permission: Permission; contextMode?: "snapshot" | "project";
   /** Cursor-only native transport and login compatibility options. */
