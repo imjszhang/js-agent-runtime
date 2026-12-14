@@ -106,12 +106,18 @@ test('Windows Cursor launches node.exe with the sibling index.js', { skip: proce
   assert.equal(shell.env.SHELL, undefined);
 });
 
-test('Cursor login retains current HOME only by explicit opt-in and reports safe metadata', { skip: process.platform !== 'darwin' }, () => {
-  const r = request({ useCurrentUserHomeForLogin: true }, { auth: 'cursor-login' });
-  const p = plan(r), metadata = cursorLoginProcess(r, '/tmp/cursor-account');
-  assert.equal(p.process.env.HOME, os.homedir()); assert.equal(metadata.env.HOME, os.homedir());
+test('Cursor login defaults to current HOME on macOS, allows explicit opt-out and reports safe metadata', { skip: process.platform !== 'darwin' }, () => {
+  const r = request({}, { auth: 'cursor-login' });
+  const p = plan(r), metadata = cursorLoginProcess(r, '/tmp/cursor-account'), version = cursorVersionProcess(r, '/tmp/cursor-version');
+  assert.equal(p.adapter.version, '4');
+  assert.equal(p.process.env.HOME, os.homedir()); assert.equal(p.process.env.USERPROFILE, os.homedir());
+  assert.equal(metadata.env.HOME, os.homedir()); assert.equal(metadata.env.USERPROFILE, os.homedir());
+  assert.equal(version.env.HOME, path.resolve('/tmp/cursor-version'));
   assert.equal(p.process.env.CURSOR_CONFIG_DIR, path.join(p.stateDir, '.cursor')); assert.equal(p.credential, undefined);
-  assert.equal(cursorEnvironment('/tmp/cursor-account', 'cursor-login').HOME, '/tmp/cursor-account');
+  assert.equal(cursorEnvironment('/tmp/cursor-account', 'cursor-login').HOME, os.homedir());
+  assert.equal(cursorEnvironment('/tmp/cursor-account', 'cursor-login', false).HOME, '/tmp/cursor-account');
+  assert.equal(plan(request({ useCurrentUserHomeForLogin: false }, { auth: 'cursor-login' })).process.env.HOME, plan(request({ useCurrentUserHomeForLogin: false }, { auth: 'cursor-login' })).stateDir);
+  assert.equal(cursorEnvironment('/tmp/cursor-account', 'cursor-api-key').HOME, '/tmp/cursor-account');
   const status = parseCursorAccountStatus(JSON.stringify({ status: 'authenticated', isAuthenticated: true, hasAccessToken: true, hasRefreshToken: true, email: 'hidden@example.com', accessToken: 'never-return' }));
   assert.deepEqual(status, { auth: 'cursor-login', credentialPresent: true, verified: false });
   assert.equal(JSON.stringify(status).includes('hidden'), false);
@@ -120,17 +126,29 @@ test('Cursor login retains current HOME only by explicit opt-in and reports safe
 });
 
 test('Cursor output uses terminal result and leaves unknown usage, cost and model null', () => {
-  const r = parsed([init(), { type: 'assistant', session_id: 'ses_cursor', message: { content: 'duplicate partial' } }, { type: 'assistant', session_id: 'ses_cursor', message: { content: 'duplicate partial' } }, { type: 'tool_call', session_id: 'ses_cursor', tool_call: {} }, final]);
+  const r = parsed([
+    init(),
+    { type: 'user', session_id: 'ses_cursor', message: { role: 'user', content: [{ type: 'text', text: 'prompt' }] } },
+    { type: 'thinking', subtype: 'delta', session_id: 'ses_cursor', text: 'plan' },
+    { type: 'thinking', subtype: 'completed', session_id: 'ses_cursor' },
+    { type: 'assistant', session_id: 'ses_cursor', message: { content: 'duplicate partial' } },
+    { type: 'assistant', session_id: 'ses_cursor', message: { content: 'duplicate partial' } },
+    { type: 'tool_call', subtype: 'started', session_id: 'ses_cursor', tool_call: {} },
+    { type: 'tool_call', subtype: 'completed', session_id: 'ses_cursor', tool_call: {} },
+    { ...final, usage: { inputTokens: 120, outputTokens: 30, cacheReadTokens: 64, cacheWriteTokens: 0, reasoningTokens: 12 } },
+  ]);
   assert.equal(r.completed, true); assert.equal(r.failed, false); assert.equal(r.text, final.result);
   assert.equal(r.usage, null); assert.equal(r.cost, null); assert.equal(r.responseModel, null); assert.equal(r.sessionId, 'ses_cursor');
-  assert.equal(r.events.filter(e => e.type === 'message').length, 2); assert.equal(r.events.filter(e => e.type === 'usage').length, 1);
+  assert.equal(r.events.filter(e => e.type === 'message').length, 2);
+  assert.equal(r.events.filter(e => e.type === 'tool').length, 2);
+  assert.equal(r.events.filter(e => e.type === 'usage').length, 1);
 });
 
 test('Cursor requires consistent initialization and terminal proof, and rejects all later events', () => {
-  for (const events of [[], [init()], [final], [init(), init(), final], [init(), { ...final, is_error: true }], [init(), { ...final, subtype: 'failure' }],
+  for (const events of [[], [init()], [final], [init(), init(), final], [init(), { ...final, is_error: true }], [init(), { ...final, is_error: true, result: '' }], [init(), { ...final, subtype: 'failure' }],
     [init(), { ...final, session_id: 'other' }], [{ ...init(), cwd: '/other' }, final], [{ ...init(), apiKeySource: 'login' }, final],
-    [null, init(), final], [init(), final, final], [init(), final, { type: 'future' }], [init(), { type: 'error', message: 'bad' }, final]]) {
-    const r = parsed(events); assert.equal(r.completed, false, JSON.stringify(events)); assert.equal(r.failed, true); assert.ok(r.error);
+    [null, init(), final], [init(), final, final], [init(), final, { type: 'future' }], [init(), { type: 'error', message: 'bad' }, final], [init(), { type: 'error', message: '' }, final]]) {
+    const r = parsed(events); assert.equal(r.completed, false, JSON.stringify(events)); assert.equal(r.failed, true); assert.ok(r.error && r.error.trim().length > 0, JSON.stringify(events));
   }
 });
 
@@ -163,8 +181,10 @@ if(!args.includes('--force'))assert.equal(tool.stdout,'unset|unset|'+process.env
 else {assert.equal(args[args.indexOf('--sandbox')+1],'disabled');assert.equal(args.includes('--allowed-tools'),false);assert.equal(process.env.SHELL,'/bin/bash');assert.equal(tool.stdout,process.env.CURSOR_API_KEY+'|unset|'+process.env.HOME);}`;
   await writeFile(logic, `import fs from 'node:fs'; import path from 'node:path'; import assert from 'node:assert/strict'; import cp from 'node:child_process';
 const args=process.argv.slice(2), mode=process.env.FAKE_SCENARIO;
-if(args.includes('--version')) { assert.equal(process.env.CURSOR_API_KEY,undefined); assert.equal(process.env.NODE_OPTIONS,undefined); assert.equal(process.env.AGENT_CLI_CREDENTIAL_STORE,'memory'); console.log(mode==='version'?'unreviewed':${JSON.stringify(CURSOR_AGENT_VERSION)}); process.exit(0); }
-if(args.includes('status')) { assert.equal(process.env.CURSOR_API_KEY,undefined); console.log(JSON.stringify({status:mode==='absent'?'unauthenticated':'authenticated',isAuthenticated:mode!=='absent',hasAccessToken:mode!=='absent',hasRefreshToken:mode!=='absent',email:'must-not-emit@example.com'})); process.exit(0); }
+const tip='Tip: You can start the Cursor CLI with \`agent\` (same as \`cursor-agent\`).';
+if(mode==='stderr-tip') process.stderr.write(tip+'\\n');
+if(args.includes('--version')) { assert.equal(process.env.CURSOR_API_KEY,undefined); assert.equal(process.env.NODE_OPTIONS,undefined); assert.equal(process.env.AGENT_CLI_CREDENTIAL_STORE,'memory'); if(mode==='stdout-tip') console.log(tip); console.log(mode==='version'?'unreviewed':${JSON.stringify(CURSOR_AGENT_VERSION)}); process.exit(0); }
+if(args.includes('status')) { assert.equal(process.env.CURSOR_API_KEY,undefined); if(mode==='stdout-tip-login') console.log(tip); console.log(JSON.stringify({status:mode==='absent'?'unauthenticated':'authenticated',isAuthenticated:mode!=='absent',hasAccessToken:mode!=='absent',hasRefreshToken:mode!=='absent',email:'must-not-emit@example.com'})); process.exit(0); }
 assert.ok(args.includes('--trust')); assert.equal(process.env.UNRELATED_TOKEN,undefined);
 let input=''; for await(const chunk of process.stdin)input+=chunk;
 fs.writeFileSync('artifact.txt',input);
@@ -237,6 +257,39 @@ test('Cursor native login is checked before execution and incomplete login never
   const r = await run(plan(f.request), { ...f.options, resolveCredential: () => { throw new Error('must not resolve'); }, env: { FAKE_SCENARIO: 'absent' } });
   assert.equal(r.status, 'failed'); await assert.rejects(access(path.join(f.request.workspace, 'artifact.txt')));
   assert.equal(JSON.stringify(r).includes('must-not-emit'), false);
+  if (process.platform === 'darwin') {
+    assert.equal(r.error, 'Native Cursor did not confirm complete login credentials');
+    const isolated = await fixture(t, 'cursor-login');
+    isolated.request.target.harness.useCurrentUserHomeForLogin = false;
+    const p = await probe(plan(isolated.request), { checkExecutable: true, checkLogin: true, env: { FAKE_SCENARIO: 'absent' } });
+    assert.equal(p.ok, false);
+    assert.match(p.checks[1].message, /useCurrentUserHomeForLogin/);
+  }
+});
+
+test('Cursor tolerates stderr CLI tip notices, fails closed on stdout preambles, and accepts the agent command alias', async t => {
+  const f = await fixture(t, process.platform === 'linux' ? 'cursor-api-key' : 'cursor-login');
+  if (process.platform === 'win32') f.request.target.harness.useCurrentUserHomeForLogin = true;
+  if (process.platform !== 'win32') {
+    const alias = path.join(f.root, 'agent');
+    await symlink(f.request.target.harness.executable, alias);
+    f.request.target.harness.executable = alias;
+  }
+  const execution = plan(f.request);
+  const probed = await probe(execution, { checkExecutable: true, checkLogin: true, env: { FAKE_SCENARIO: 'stderr-tip' } });
+  assert.equal(probed.ok, true, JSON.stringify(probed));
+  assert.equal(probed.checks[0].message, CURSOR_AGENT_VERSION);
+  const events = [];
+  const ran = await run(execution, { ...f.options, env: { FAKE_SCENARIO: 'stderr-tip' }, onEvent: event => { events.push(event); } });
+  assert.equal(ran.status, 'completed', ran.error);
+  assert.ok(events.some(event => event.type === 'diagnostic' && String(event.data?.text ?? '').includes('Tip:')));
+  const badVersion = await probe(execution, { checkExecutable: true, env: { FAKE_SCENARIO: 'stdout-tip' } });
+  assert.equal(badVersion.ok, false);
+  if (process.platform !== 'linux') {
+    const badLogin = await probe(execution, { checkExecutable: true, checkLogin: true, env: { FAKE_SCENARIO: 'stdout-tip-login' } });
+    assert.equal(badLogin.ok, false);
+    assert.equal(badLogin.checks[1].status, 'failed');
+  }
 });
 
 test('Windows native login retains host authentication directories but isolates the tool shell', { skip: process.platform !== 'win32' }, async t => {

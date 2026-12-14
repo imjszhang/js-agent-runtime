@@ -35,13 +35,13 @@ export function createCursorParser(request?: RunRequest): OutputParser {
       if (event.type === "assistant") events.push({ type: "message", data: event });
       if (event.type === "tool_call") events.push({ type: "tool", data: event });
       if (event.type === "error") {
-        error ??= typeof event.message === "string" ? event.message : "Cursor Agent reported a stream error";
+        error ??= nonempty(event.message) ? event.message : "Cursor Agent reported a stream error";
         events.push({ type: "diagnostic", data: event });
       }
       if (event.type === "result") {
         terminal = true;
         if (!initialized || event.session_id !== sessionId) error ??= "Cursor Agent result has no matching session";
-        if (event.subtype !== "success" || event.is_error !== false || typeof event.result !== "string") error ??= typeof event.result === "string" ? event.result : "Cursor Agent did not return a successful terminal result";
+        if (event.subtype !== "success" || event.is_error !== false || typeof event.result !== "string") error ??= nonempty(event.result) ? event.result : "Cursor Agent did not return a successful terminal result";
         else { text = event.result; completed = true; }
         // Cursor can synthesize zero fields and omit retry/reasoning tokens.
         // Retain the event, without claiming complete usage or a billable cost.
