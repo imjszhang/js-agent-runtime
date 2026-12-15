@@ -5,8 +5,9 @@ during 0.x development, breaking changes increment the minor version.
 
 ## [Unreleased]
 
-- Cursor adapter v6 supports per-run HTTP `mcpServers` via the native MCP client and filtered stdio bridge in sandboxed modes. Recreate older plans. No global registration or blanket approval is required.
+## [0.4.1] - 2026-12-15
 
+- Cursor adapter v6 supports per-run HTTP `mcpServers` via the native MCP client and filtered stdio bridge in sandboxed modes. Recreate older plans. No global registration or blanket approval is required.
 - Support Cursor CLI `2026.12.14-b001b4d` incrementally with Cursor adapter version 5 (recreate older plans), retaining all prior reviewed builds (`2026.07.23-e383d2b`, `2026.10.22-27dcf5f`, `2026.12.04-3564be9`) and regression tests across all allowlisted builds. The optional `nativeStallTimeoutMs` preload remains pinned to `2026.07.23-e383d2b` and fails closed on newer bundles.
 
 ## [0.4.0] - 2026-12-15
