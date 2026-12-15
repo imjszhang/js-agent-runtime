@@ -171,9 +171,9 @@ const result = await run(execution, {
 
 超时或取消会终止 POSIX 进程组，等待短暂宽限期后强制结束剩余后代进程。主动脱离进程组的子进程无法由此机制约束。父进程退出处理器也会终止活动进程组。本库不会自动重试、回退服务商、提升权限、恢复原生会话或发布产物。
 
-### 显式 MCP 服务（0.2.3-mcp.1 预览版）
+### 显式 MCP 服务
 
-Codex、Claude Code 和 DeepSeek Harness 支持为每次运行显式提供 HTTP MCP 服务清单；其他适配器拒绝非空清单。省略或传入 `[]` 保持既有隔离，不会读取全局或项目 MCP 注册文件。
+Codex、Claude Code、DeepSeek Harness 和 Cursor Agent 支持为每次运行显式提供 HTTP MCP 服务清单；其他适配器拒绝非空清单。省略或传入 `[]` 保持既有隔离，不会读取全局或项目 MCP 注册文件。
 
 ```js
 const execution = plan({
@@ -190,11 +190,13 @@ const result = await run(execution, { resolveCredential: ref => credentials[ref]
 
 `bearerTokenRef` 与模型凭据使用同一调用方解析器。`plan()`、`probe()` 不解析凭据，也不连接 MCP；计划仅记录 `mcpCredentials: [{ref, envVar}]`。`run()` 才解析 token、加入脱敏器，并通过 `JS_AGENT_RUNTIME_MCP_TOKEN_<index>` 交给原生 CLI。命令参数和生成的配置文件只含环境变量引用，不含 token；调用方仍需把凭据源放在模型无法读取的位置。每个显式 MCP 端点的主机名会加入本次子进程的 `NO_PROXY` 和 `no_proxy`，保留已有排除项，不改变全局代理设置。
 
-`enabledTools` 是上游原始工具名称的精确清单；省略表示该显式服务的全部工具，`[]` 表示不启用任何工具。文件权限不会推断 MCP 权限，只读应用必须提供只读工具清单。URL 禁止内嵌凭据、查询参数和片段。Codex 使用原生 Streamable HTTP 与 `enabled_tools`；Claude 和 DSH 通过各自原生 MCP 客户端启动本库的 stdio 权限桥，再连接唯一配置的 HTTP 端点。桥同时过滤工具发现和拒绝未允许／不存在的调用，支持 JSON/SSE、会话清理与取消；首版不支持资源、提示模板或服务端主动调用客户端。原生 CLI 可能规范化服务名称中的标点。
+`enabledTools` 是上游原始工具名称的精确清单；省略表示该显式服务的全部工具，`[]` 表示不启用任何工具。文件权限不会推断 MCP 权限，只读应用必须提供只读工具清单。URL 禁止内嵌凭据、查询参数和片段。Codex 使用原生 Streamable HTTP 与 `enabled_tools`；Claude、DSH 和 Cursor 通过各自原生 MCP 客户端启动本库的 stdio 权限桥，再连接唯一配置的 HTTP 端点。桥同时过滤工具发现和拒绝未允许／不存在的调用，支持 JSON/SSE、会话清理与取消；首版不支持资源、提示模板或服务端主动调用客户端。原生 CLI 可能规范化服务名称中的标点。
 
-Claude 保留严格 MCP 配置和既有文件权限，只在显式启用 MCP 时移除 `--safe-mode`。已审查 CLI 的子进程 scrub 开关也会屏蔽显式 MCP，因此启用 MCP 时将其设为 `0`，改由 POSIX Bash 包装程序移除模型／MCP token 和其他凭据类变量；Windows 暂无等价隔离，规划时拒绝 Claude MCP。DSH 原生子进程环境清理会移除 shell 的凭据类变量，MCP 配置只向桥显式传入对应 token。这些措施防止常规 shell 环境继承；bypass 不构成抵御同用户任意进程检查的操作系统边界。原生工具超时为 400 秒、桥 HTTP 超时为 390 秒，仍受本次运行总期限约束。临时配置随运行状态清理。运行库检测到自身 DSH MCP 条目的未激活诊断后会终止并判定失败；仅 CLI 元数据探测通过不等于 MCP 已连接。
+Claude 保留严格 MCP 配置和既有文件权限，只在显式启用 MCP 时移除 `--safe-mode`。已审查 CLI 的子进程 scrub 开关也会屏蔽显式 MCP，因此启用 MCP 时将其设为 `0`，改由 POSIX Bash 包装程序移除模型／MCP token 和其他凭据类变量；Windows 暂无等价隔离，规划时拒绝 Claude MCP。DSH 原生子进程环境清理会移除 shell 的凭据类变量，MCP 配置只向桥显式传入对应 token。这些措施防止常规 shell 环境继承；bypass 不构成抵御同用户任意进程检查的操作系统边界。Claude 和 DSH 原生工具超时为 400 秒、桥 HTTP 超时为 390 秒，仍受本次运行总期限约束。临时配置随运行状态清理。运行库检测到自身 DSH MCP 条目的未激活诊断后会终止并判定失败；仅 CLI 元数据探测通过不等于 MCP 已连接。
 
-此预览版以固定本地 tarball 交付，尚未发布到 npm。
+Cursor 适配器 v6 支持在 `read-only` 和 `workspace-write` 下显式挂载 MCP。参见 [Cursor MCP 示例](examples/cursor-mcp.json)。请提供根目录不含 `.cursor` 的独立工作区。运行时在本次临时目录的 `.cursor/mcp.json` 注册 stdio 桥，启用原生工具发现与调用，按指定服务和工具授权，不使用 `--approve-mcps`。原生调用时限由 CLI 控制。由于 `bypass` 移除了 shell 凭据隔离，显式 MCP 不支持该模式。
+
+Cursor 通过 Node 的 `os.homedir()` 查找 MCP 注册文件，仅设置 `CURSOR_CONFIG_DIR` 不足以隔离。原生登录保留真实 HOME 时，运行时只在任务进程内预加载脚本，让该查询指向临时目录。认证继续使用原 HOME，安装文件与用户配置保持不变。Cursor 仍可能加载账号或团队插件。实测时检查完成的 `tool` 事件及上游返回值，不能只看 CLI 退出码。避免持久化工具返回的临时权限凭据。
 
 ### Windows
 
@@ -278,9 +280,9 @@ CLI 元数据已针对 Codex `0.163.0-alpha.10.2` 和 Claude Code `2.1.296` 检�
 
 使用 `adapter: 'cursor-agent'`、独立安装的 `cursor-agent` 或 `agent` CLI，以及 `{auth: 'cursor-login', model}` 或 `{auth: 'cursor-api-key', model, apiKeyEnv?}`。Cursor 使用自身原生服务，因此拒绝 provider/protocol/baseURL 字段；默认 Key 引用是 `CURSOR_API_KEY`。参见 [API 示例](examples/cursor-api.json)和[原生登录示例](examples/cursor-login.json)。原生登录支持 macOS Keychain（默认保留当前用户 `HOME`，使 `~/Library/Keychains/login.keychain-db` 开箱可用）；在 Windows 上，设置 `useCurrentUserHomeForLogin: true` 后可使用用户配置目录中的凭据文件。API Key 使用隔离的内存凭据存储。本库不执行登录／登出，也不复制凭据。在 Windows 上，`harness.executable` 必须指向版本目录的 `node.exe`，由适配器传入同目录的 `index.js`，不能指向 `agent.cmd`。
 
-已审查的构建为 `2026.07.23-e383d2b`、`2026.10.22-27dcf5f`、`2026.12.04-3564be9` 和 `2026.12.14-b001b4d`。Cursor 适配器版本 5 新增对 `2026.12.14-b001b4d` 构建的支持（延续版本 4 将 macOS `cursor-login` 默认设为保留当前用户 `HOME` 的行为），旧计划需要重新生成。版本探测使用原始 CLI、隔离 HOME，且不传 Key 或预加载程序。登录状态确认的是凭据存在，不是订阅使用权限。所有执行都会拒绝工作区根目录中存在 `.cursor` 条目的情况。成功结果要求初始化会话、工作区／认证来源匹配，存在一个成功终结结果，并正常退出。原生用量可能含有生成的零占位值或遗漏重试，init 模型只是显示标签，因此汇总的 `usage`、`cost` 和 `responseModel` 保持 `null`。
+已审查的构建为 `2026.07.23-e383d2b`、`2026.10.22-27dcf5f`、`2026.12.04-3564be9` 和 `2026.12.14-b001b4d`。Cursor 适配器版本 6 新增显式 MCP 支持，旧计划需要重新生成。版本探测使用原始 CLI、隔离 HOME，且不传 Key 或预加载程序。登录状态确认的是凭据存在，不是订阅使用权限。所有执行都会拒绝工作区根目录中存在 `.cursor` 条目的情况。成功结果要求初始化会话、工作区／认证来源匹配，存在一个成功终结结果，并正常退出。原生用量可能含有生成的零占位值或遗漏重试，init 模型只是显示标签，因此汇总的 `usage`、`cost` 和 `responseModel` 保持 `null`。
 
-标准权限使用明确工具集合并启用原生沙箱，只读权限使用 ask 模式。POSIX 上受信任的 bash/zsh 包装程序跳过启动文件，移除工具凭据，同时保留标准代理变量。Windows 上将 `powershell.exe` 和 `pwsh.exe` 垫片置于 PATH 前端，清理凭据类变量，将 `HOME`、`USERPROFILE`、`APPDATA`、`LOCALAPPDATA`、`HOMEDRIVE` 和 `HOMEPATH` 重设为临时状态，并通过 `-NoProfile` 运行 Windows PowerShell。父级 Cursor 登录进程保留显式选择的用户目录。传入 PowerShell 的参数会保留反斜杠、引号和 Unicode。Node 无法在不借助 shell 的情况下启动 `.cmd` 垫片，因此这里使用原生可执行文件，但仍无法拦截 CLI 通过绝对路径启动的 shell。`permission: 'bypass'` 显式使用 `--force` 并禁用沙箱，保留原生 shell/PATH，不提供文件系统隔离。任何模式都不会自动批准 MCP。原生账号／团队插件、hooks、托管技能和祖先上下文仍可能被加载。文件读取工具并未统一受 shell 沙箱约束，因此不保证读取仅限工作区。
+标准权限使用明确工具集合并启用原生沙箱。只读权限默认使用 Ask 模式。授权 MCP 工具时使用 Agent 模式执行已授权的 MCP 操作，本地工作区仍然只读，Shell 与编辑工具仍然禁用。POSIX 上受信任的 bash/zsh 包装程序跳过启动文件，移除工具凭据，同时保留标准代理变量。Windows 上将 `powershell.exe` 和 `pwsh.exe` 垫片置于 PATH 前端，清理凭据类变量，将 `HOME`、`USERPROFILE`、`APPDATA`、`LOCALAPPDATA`、`HOMEDRIVE` 和 `HOMEPATH` 重设为临时状态，并通过 `-NoProfile` 运行 Windows PowerShell。父级 Cursor 登录进程保留显式选择的用户目录。传入 PowerShell 的参数会保留反斜杠、引号和 Unicode。Node 无法在不借助 shell 的情况下启动 `.cmd` 垫片，因此这里使用原生可执行文件，但仍无法拦截 CLI 通过绝对路径启动的 shell。`permission: 'bypass'` 显式使用 `--force` 并禁用沙箱，保留原生 shell/PATH，不提供文件系统隔离。未显式配置服务时，保留默认拒绝 MCP 的规则。原生账号／团队插件、hooks、托管技能和祖先上下文仍可能被加载。文件读取工具并未统一受 shell 沙箱约束，因此不保证读取仅限工作区。
 
 Cursor 专用的可选 harness 字段：
 

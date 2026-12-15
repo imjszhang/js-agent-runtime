@@ -132,7 +132,10 @@
   },
   "allOf": [{
     "if": {"required": ["mcpServers"], "properties": {"mcpServers": {"minItems": 1}}},
-    "then": {"properties": {"target": {"properties": {"harness": {"properties": {"adapter": {"enum": ["codex", "claude-code", "deepseek-harness"]}}}}}}}
+    "then": {"properties": {"target": {"properties": {"harness": {
+      "properties": {"adapter": {"enum": ["codex", "claude-code", "deepseek-harness", "cursor-agent"]}},
+      "not": {"required": ["adapter", "permission"], "properties": {"adapter": {"const": "cursor-agent"}, "permission": {"const": "bypass"}}}
+    }}}}}
   }],
   "$defs": {
     "mcpServer": {

@@ -2,6 +2,7 @@ import { lstat } from "node:fs/promises";
 import { homedir } from "node:os";
 import path from "node:path";
 import { createCursorParser } from "./cursor-parser.js";
+import { planCursorMcp } from "./cursor-mcp.js";
 import { planCursorShell } from "./cursor-shell.js";
 import { cursorCommandPrefix, planCursorLauncher } from "./cursor-launcher.js";
 import { planCursorRuntime } from "./cursor-runtime.js";
@@ -98,7 +99,13 @@ export function planCursor(request: RunRequest, stateDir: string): AdapterPlan {
   const bypass = request.target.harness.permission === "bypass", writable = request.target.harness.permission !== "read-only";
   const shell = planCursorShell(home), launcher = planCursorLauncher(home, request.target.harness.executable);
   const runtime = request.target.harness.nativeStallTimeoutMs === undefined ? undefined : planCursorRuntime(home, request.target.harness.nativeStallTimeoutMs);
+  const env = { ...cursorEnvironment(home, backend.auth, request.target.harness.useCurrentUserHomeForLogin), ...shell.env, ...runtime?.env, GIT_CEILING_DIRECTORIES: workspace };
+  const mcp = planCursorMcp(request.mcpServers ?? [], home, env);
   const tools = ["glob_tool_call", "grep_tool_call", "read_tool_call", "ls_tool_call", ...(writable ? ["shell_tool_call", "delete_tool_call", "edit_tool_call", "write_shell_stdin_tool_call"] : [])];
+  // Cursor Ask treats all operations as observation, including authorized MCP
+  // actions. Keep the local read-only sandbox and tool set in Agent mode.
+  const ask = !writable && !mcp.allow.length;
+  if (mcp.allow.length) tools.push("mcp_tool_call", "get_mcp_tools_tool_call");
   const plan: AdapterPlan = {
     files: [
       { path: path.join(home, ".cursor", "cli-config.json"), content: JSON.stringify({
@@ -108,22 +115,22 @@ export function planCursor(request: RunRequest, stateDir: string): AdapterPlan {
         permissions: {
           // Shell(*) makes the pinned native CLI select insecure_none. Let its
           // sandbox preapprove only commands within the declared policy.
-          allow: [`Read(${workspace}/**)`, ...(writable ? [`Write(${workspace}/**)`] : [])],
-          deny: [`Read(${home}/**)`, `Write(${home}/**)`, `Write(${workspace}/.cursor/**)`, "Mcp(*:*)", "WebFetch(*)"],
+          allow: [`Read(${workspace}/**)`, ...(writable ? [`Write(${workspace}/**)`] : []), ...mcp.allow],
+          deny: [`Read(${home}/**)`, `Write(${home}/**)`, `Write(${workspace}/.cursor/**)`, ...(!writable && !ask ? [`Write(${workspace}/**)`] : []), ...(mcp.allow.length ? [] : ["Mcp(*:*)"]), "WebFetch(*)"],
         }, sandbox: { mode: "enabled", networkAccess: "user_config_only" },
       }, null, 2) + "\n" },
       { path: path.join(home, ".cursor", "sandbox.json"), content: JSON.stringify({
         type: writable ? "workspace_readwrite" : "workspace_readonly", additionalReadonlyPaths: [path.join(home, "cursor-shell")],
         networkPolicy: { default: "deny", allow: [], deny: [] }, networkPolicyStrict: true,
       }, null, 2) + "\n" },
-      ...shell.files, ...launcher.files, ...(runtime?.files ?? []),
+      ...shell.files, ...launcher.files, ...mcp.files, ...(runtime?.files ?? []),
       ...(runtime ? [{ path: path.join(home, "cursor-runtime", "compatibility.json"), content: JSON.stringify(runtime.compatibility, null, 2) + "\n" }] : []),
     ],
     process: {
       executable: launcher.executable,
-      args: [...launcher.args, ...cursorCommonArgs(), "-p", "--output-format", "stream-json", "--model", backend.model, "--sandbox", "enabled", "--trust", "--disable-indexing", "--disable-codebase-ref", "--allowed-tools", tools.join(","), ...(writable ? [] : ["--mode", "ask"])],
+      args: [...launcher.args, ...cursorCommonArgs(), "-p", "--output-format", "stream-json", "--model", backend.model, "--sandbox", "enabled", "--trust", "--disable-indexing", "--disable-codebase-ref", "--allowed-tools", tools.join(","), ...(ask ? ["--mode", "ask"] : [])],
       cwd: workspace, stdin: request.prompt,
-      env: { ...cursorEnvironment(home, backend.auth, request.target.harness.useCurrentUserHomeForLogin), ...shell.env, ...runtime?.env, GIT_CEILING_DIRECTORIES: workspace },
+      env,
     },
     ...(backend.auth === "cursor-api-key" ? { credential: { ref: backend.apiKeyEnv ?? "CURSOR_API_KEY", envVar: "CURSOR_API_KEY" } } : {}),
   };
@@ -150,7 +157,7 @@ export function planCursor(request: RunRequest, stateDir: string): AdapterPlan {
 }
 
 export const cursorAdapter: Adapter = {
-  id: "cursor-agent", version: "5", validate: target => { validateCursorBackend(target); },
+  id: "cursor-agent", version: "6", validate: target => { validateCursorBackend(target); },
   plan: (request, context) => planCursor(request, context.stateDir), createParser: createCursorParser,
   probeArgs: [...cursorCommonArgs(), "--version"],
 };
