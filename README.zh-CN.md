@@ -258,9 +258,9 @@ CLI 元数据已针对 Codex `0.163.0-alpha.10.2` 和 Claude Code `2.1.296` 检�
 
 ### DeepSeek Harness
 
-使用适配器 `deepseek-harness`、已安装的 `dsh` 可执行文件（或其绝对路径），并显式指定 API 后端和模型，见[示例](examples/deepseek-api.json)。集成基于 js-llmlab 的原生适配器，已针对 DSH `0.2.0-rc.2` 验证，不会自动安装或升级 CLI。端点、服务商名称、模型和凭据引用彼此独立；DSH 内部的 `deepseek-official` 注册名称不会限制目标中的服务商名称。请设置 Messages **根地址**，例如 `https://api.deepseek.com/anthropic`，DSH 会追加 `/v1/messages`。其他服务必须接受 DSH 的工具调用和 DeepSeek 请求扩展；仅通用 Messages 兼容并不足以保证可用。不支持原生账号登录、`model: configured` 或 `reasoningEffort`。
+使用适配器 `deepseek-harness`、已安装的 `dsh` 可执行文件（或其绝对路径），并显式指定 API 后端和模型，见[示例](examples/deepseek-api.json)。集成基于 js-llmlab 的原生适配器，已针对 DSH `0.2.0-rc.2` 验证，并在 macOS（Node 24）上通过回环模拟服务核对了 `0.2.2-rc.5` 与 `0.3.0-rc.2` 的 headless 契约（DSH `0.3.0-rc.2` 声明的 `engines.node` 为 `^24.22.3 || >=26.13.1`）。DeepSeek Harness 适配器版本现为 3（替代 0.3/0.4 的 v1 及 0.2.3/0.2.4 维护版本的 v2），执行旧计划前请重新生成。本库不会自动安装或升级 CLI。端点、服务商名称、模型和凭据引用彼此独立；DSH 内部的 `deepseek-official` 注册名称不会限制目标中的服务商名称。请设置 Messages **根地址**，例如 `https://api.deepseek.com/anthropic`，DSH 会追加 `/v1/messages`。其他服务必须接受 DSH 的工具调用和 DeepSeek 请求扩展；仅通用 Messages 兼容并不足以保证可用。不支持原生账号登录、`model: configured` 或 `reasoningEffort`。
 
-适配器执行 `dsh --profile headless --patch <temporary-config> --json -`，通过 stdin 传入提示词。隔离的 HOME/DSH_HOME 和显式 profile 只加载随 CLI 提供的 base/headless bundle；禁用账号认证、其他模型路由、遥测、插件安装、网页工具和任务委派。Key 仅在运行时解析到 `JS_AGENT_RUNTIME_API_KEY`，不会写入配置文件。DSH 自身可能加载 cwd 中的 `.env`，继承的变量优先；其引导变量不允许在该文件中设置，适配器也固定了端点、模型和凭据变量。运行时不会读取、复制或校验这些文件。如不希望加载项目环境，应使用独立的暂存工作区。
+适配器执行 `dsh --profile headless --patch <temporary-config> --json -`，通过 stdin 传入提示词。隔离的 HOME/DSH_HOME 和显式 profile 只加载随 CLI 提供的 base/headless bundle；禁用账号认证、其他模型路由、遥测、插件安装、网页提供方与工具、任务委派、原生目标续跑、共享团队协作、外部 CLI 账号注册以及上游技能下载。Key 仅在运行时解析到 `JS_AGENT_RUNTIME_API_KEY`，不会写入配置文件。DSH 自身可能加载 cwd 中的 `.env`，继承的变量优先；其引导变量不允许在该文件中设置，适配器也固定了端点、模型和凭据变量。运行时不会读取、复制或校验这些文件。如不希望加载项目环境，应使用独立的暂存工作区。
 
 使用 `contextMode: project` 时，将真实项目根目录作为 `workspace`。DSH 加载该根目录及适用子目录中的 `AGENTS.md`／`CLAUDE.md` 和本地覆盖配置；空的 `projectRootMarkers` 列表阻止其向上遍历到父项目。`.agents/skills` 是唯一的原生技能根目录，个人／默认技能根目录被禁用。在默认 `snapshot` 模式下，自动项目指令被禁用，但暂存的 `.agents/skills` 仍可使用。调用方仍需提供选定的规则和任务输入。实时项目文件按需读取，不会被计划哈希冻结。
 
