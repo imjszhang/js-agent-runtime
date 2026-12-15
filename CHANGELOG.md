@@ -5,6 +5,8 @@ during 0.x development, breaking changes increment the minor version.
 
 ## [Unreleased]
 
+- Support Cursor CLI `2026.12.14-b001b4d` incrementally with Cursor adapter version 5 (recreate older plans), retaining all prior reviewed builds (`2026.07.23-e383d2b`, `2026.10.22-27dcf5f`, `2026.12.04-3564be9`) and regression tests across all allowlisted builds. The optional `nativeStallTimeoutMs` preload remains pinned to `2026.07.23-e383d2b` and fails closed on newer bundles.
+
 ## [0.4.0] - 2026-12-15
 
 - Add a built-in Pi Agent (`pi`) adapter for `@earendil-works/pi-coding-agent` (reviewed against `1.10.0`), supporting isolated `api-key` routing across Responses (`openai-responses`), Anthropic Messages (`anthropic-messages`), and Chat Completions (`openai-completions`), plus `pi-config` using an existing agent directory (`piAgentDir` or `~/.pi/agent`) with explicit models or `model: "configured"`, offline `pi auth check --json --no-refresh` probes, and `reasoningEffort` (`none`→`off`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`).

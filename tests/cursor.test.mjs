@@ -65,8 +65,10 @@ test('Cursor rejects provider routing, foreign auth/options, path patterns and u
   for (const backend of [{ auth: 'api-key' }, { auth: 'claude-subscription' }, { provider: 'deepseek' }, { protocol: 'responses' }, { baseURL: 'https://api.example' }, { reasoningEffort: 'high' }, { apiKeyEnv: 'bad-name' }, { model: 'configured' }]) assert.throws(() => plan(request({}, backend)));
   for (const nativeStallTimeoutMs of [29_999, 300_001, 30_000.5, NaN]) assert.throws(() => plan(request({ nativeStallTimeoutMs })));
   assert.throws(() => plan({ ...request(), workspace: '/tmp/pattern[workspace]' }), /pattern/);
+  assert.deepEqual([...CURSOR_AGENT_VERSIONS], ['2026.07.23-e383d2b', '2026.10.22-27dcf5f', '2026.12.04-3564be9', '2026.12.14-b001b4d']);
   assert.doesNotThrow(() => assertCursorAgentVersion(`${CURSOR_AGENT_VERSION}\n`));
   assert.doesNotThrow(() => assertCursorAgentVersion("2026.12.04-3564be9"));
+  assert.doesNotThrow(() => assertCursorAgentVersion('2026.12.14-b001b4d\n'));
   assert.doesNotThrow(() => assertCursorAgentVersion(`${CURSOR_AGENT_VERSIONS[1]}\n`));
   assert.throws(() => assertCursorAgentVersion('2026.07.24-other'), /reviewed version/);
   const other = request(); other.target.harness.adapter = 'codex'; other.target.harness.useHttp1ForAgent = true;
@@ -109,7 +111,7 @@ test('Windows Cursor launches node.exe with the sibling index.js', { skip: proce
 test('Cursor login defaults to current HOME on macOS, allows explicit opt-out and reports safe metadata', { skip: process.platform !== 'darwin' }, () => {
   const r = request({}, { auth: 'cursor-login' });
   const p = plan(r), metadata = cursorLoginProcess(r, '/tmp/cursor-account'), version = cursorVersionProcess(r, '/tmp/cursor-version');
-  assert.equal(p.adapter.version, '4');
+  assert.equal(p.adapter.version, '5');
   assert.equal(p.process.env.HOME, os.homedir()); assert.equal(p.process.env.USERPROFILE, os.homedir());
   assert.equal(metadata.env.HOME, os.homedir()); assert.equal(metadata.env.USERPROFILE, os.homedir());
   assert.equal(version.env.HOME, path.resolve('/tmp/cursor-version'));
@@ -183,7 +185,7 @@ else {assert.equal(args[args.indexOf('--sandbox')+1],'disabled');assert.equal(ar
 const args=process.argv.slice(2), mode=process.env.FAKE_SCENARIO;
 const tip='Tip: You can start the Cursor CLI with \`agent\` (same as \`cursor-agent\`).';
 if(mode==='stderr-tip') process.stderr.write(tip+'\\n');
-if(args.includes('--version')) { assert.equal(process.env.CURSOR_API_KEY,undefined); assert.equal(process.env.NODE_OPTIONS,undefined); assert.equal(process.env.AGENT_CLI_CREDENTIAL_STORE,'memory'); if(mode==='stdout-tip') console.log(tip); console.log(mode==='version'?'unreviewed':${JSON.stringify(CURSOR_AGENT_VERSION)}); process.exit(0); }
+if(args.includes('--version')) { assert.equal(process.env.CURSOR_API_KEY,undefined); assert.equal(process.env.NODE_OPTIONS,undefined); assert.equal(process.env.AGENT_CLI_CREDENTIAL_STORE,'memory'); if(mode==='stdout-tip') console.log(tip); console.log(mode==='version'?'unreviewed':(process.env.FAKE_VERSION || ${JSON.stringify(CURSOR_AGENT_VERSION)})); process.exit(0); }
 if(args.includes('status')) { assert.equal(process.env.CURSOR_API_KEY,undefined); if(mode==='stdout-tip-login') console.log(tip); console.log(JSON.stringify({status:mode==='absent'?'unauthenticated':'authenticated',isAuthenticated:mode!=='absent',hasAccessToken:mode!=='absent',hasRefreshToken:mode!=='absent',email:'must-not-emit@example.com'})); process.exit(0); }
 assert.ok(args.includes('--trust')); assert.equal(process.env.UNRELATED_TOKEN,undefined);
 let input=''; for await(const chunk of process.stdin)input+=chunk;
@@ -191,10 +193,10 @@ fs.writeFileSync('artifact.txt',input);
 if(process.env.AGENT_CLI_CREDENTIAL_STORE==='memory')assert.ok(process.env.CURSOR_API_KEY);
 ${toolCheck}
 const emit=e=>console.log(JSON.stringify(e));
-emit({type:'system',subtype:'init',session_id:'ses_cursor',cwd:mode==='workspace'?'/wrong':process.cwd(),apiKeySource:process.env.AGENT_CLI_CREDENTIAL_STORE==='default'?'login':'env'});
+emit({type:'system',subtype:'init',session_id:'ses_cursor',cwd:mode==='workspace'?'/wrong':process.cwd(),apiKeySource:process.env.AGENT_CLI_CREDENTIAL_STORE==='default'?'login':'env',permissionMode:'default'});
 if(mode==='hang')setInterval(()=>{},1000);else{
  if(mode==='malformed')console.log('not JSON'); if(mode==='error')emit({type:'error',message:'failure '+process.env.CURSOR_API_KEY});
- if(mode!=='missing')emit({type:'result',subtype:'success',is_error:false,session_id:'ses_cursor',result:'done '+(process.env.CURSOR_API_KEY??''),usage:{input_tokens:99}});
+ if(mode!=='missing')emit({type:'result',subtype:'success',is_error:false,session_id:'ses_cursor',request_id:'req_cursor',result:'done '+(process.env.CURSOR_API_KEY??''),usage:{input_tokens:99}});
  if(mode==='nonzero')process.exitCode=1;
 }
 `);
@@ -218,6 +220,22 @@ test('Cursor explicit bypass executes with native shell and disabled sandbox', a
   assert.equal(r.status, 'completed', r.error); assert.equal(r.text.includes(secret), false);
   assert.equal(await readFile(path.join(f.request.workspace, 'artifact.txt'), 'utf8'), f.request.prompt);
   await assert.rejects(access(f.request.stateDir));
+});
+
+test('Cursor accepts all reviewed builds including 2026.12.04-3564be9 and 2026.12.14-b001b4d across probe and run', async t => {
+  for (const version of CURSOR_AGENT_VERSIONS) {
+    const f = await fixture(t);
+    const execution = plan(f.request);
+    assert.equal(execution.adapter.version, '5');
+    const probed = await probe(execution, { checkExecutable: true, env: { FAKE_VERSION: version } });
+    assert.equal(probed.ok, true, `${version}: ${JSON.stringify(probed)}`);
+    assert.equal(probed.checks[0].message, version);
+    const ran = await run(execution, { ...f.options, env: { FAKE_VERSION: version } });
+    assert.equal(ran.status, 'completed', `${version}: ${ran.error}`);
+    assert.equal(ran.sessionId, 'ses_cursor');
+    assert.equal(ran.usage, null);
+    assert.equal(ran.cost, null);
+  }
 });
 
 test('Cursor preflight rejects unreviewed versions and .cursor input before native task execution', async t => {
