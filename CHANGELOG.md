@@ -5,6 +5,8 @@ during 0.x development, breaking changes increment the minor version.
 
 ## [Unreleased]
 
+- Support Cursor CLI `2026.12.14-b001b4d` incrementally with Cursor adapter version 5 (recreate older plans), retaining all prior reviewed builds (`2026.07.23-e383d2b`, `2026.10.22-27dcf5f`, `2026.12.04-3564be9`) and regression tests across all allowlisted builds. The optional `nativeStallTimeoutMs` preload remains pinned to `2026.07.23-e383d2b` and fails closed on newer bundles.
+
 ## [0.4.0] - 2026-12-15
 
 - Add a built-in Pi Agent (`pi`) adapter for `@earendil-works/pi-coding-agent` (reviewed against `1.10.0`), supporting isolated `api-key` routing across Responses (`openai-responses`), Anthropic Messages (`anthropic-messages`), and Chat Completions (`openai-completions`), plus `pi-config` using an existing agent directory (`piAgentDir` or `~/.pi/agent`) with explicit models or `model: "configured"`, offline `pi auth check --json --no-refresh` probes, and `reasoningEffort` (`none`→`off`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`).
@@ -13,7 +15,6 @@ during 0.x development, breaking changes increment the minor version.
 - Default macOS `cursor-login` to preserving the current user's `HOME` / `USERPROFILE` when `harness.useCurrentUserHomeForLogin` is omitted so macOS Keychain works out of the box (matching `claude-subscription` and `agy-login`), while keeping `cursor-api-key` and version probes isolated, Windows explicit opt-in required, and explicit macOS `useCurrentUserHomeForLogin: false` supported with an actionable failure diagnostic. Cursor adapter version is now 4; recreate older plans.
 - Improve Cursor Agent stream parser diagnostics so empty stream error or failed result payloads fall back to non-empty error messages.
 - Add Cursor Agent regression tests for default macOS real-HOME login, explicit opt-out diagnostics, `stderr` CLI tip notices, fail-closed `stdout` preambles, the `agent` executable alias, and `2026.12.04-3564be9` stream events; document the `HOME/.cursor/sandbox.json` caveat in READMEs.
-- Support Cursor CLI `2026.12.14-b001b4d` incrementally while retaining all prior reviewed builds (`2026.07.23-e383d2b`, `2026.10.22-27dcf5f`, `2026.12.04-3564be9`) and Cursor adapter version 4 (no execution plan shape or environment changes), with regression tests across all allowlisted builds. The optional `nativeStallTimeoutMs` preload remains pinned to `2026.07.23-e383d2b` and fails closed on newer bundles.
 
 ## [0.3.2] - 2026-12-05
 

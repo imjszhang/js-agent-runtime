@@ -111,7 +111,7 @@ test('Windows Cursor launches node.exe with the sibling index.js', { skip: proce
 test('Cursor login defaults to current HOME on macOS, allows explicit opt-out and reports safe metadata', { skip: process.platform !== 'darwin' }, () => {
   const r = request({}, { auth: 'cursor-login' });
   const p = plan(r), metadata = cursorLoginProcess(r, '/tmp/cursor-account'), version = cursorVersionProcess(r, '/tmp/cursor-version');
-  assert.equal(p.adapter.version, '4');
+  assert.equal(p.adapter.version, '5');
   assert.equal(p.process.env.HOME, os.homedir()); assert.equal(p.process.env.USERPROFILE, os.homedir());
   assert.equal(metadata.env.HOME, os.homedir()); assert.equal(metadata.env.USERPROFILE, os.homedir());
   assert.equal(version.env.HOME, path.resolve('/tmp/cursor-version'));
@@ -226,7 +226,7 @@ test('Cursor accepts all reviewed builds including 2026.12.04-3564be9 and 2026.1
   for (const version of CURSOR_AGENT_VERSIONS) {
     const f = await fixture(t);
     const execution = plan(f.request);
-    assert.equal(execution.adapter.version, '4');
+    assert.equal(execution.adapter.version, '5');
     const probed = await probe(execution, { checkExecutable: true, env: { FAKE_VERSION: version } });
     assert.equal(probed.ok, true, `${version}: ${JSON.stringify(probed)}`);
     assert.equal(probed.checks[0].message, version);

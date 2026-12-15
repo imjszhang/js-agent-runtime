@@ -150,7 +150,7 @@ export function planCursor(request: RunRequest, stateDir: string): AdapterPlan {
 }
 
 export const cursorAdapter: Adapter = {
-  id: "cursor-agent", version: "4", validate: target => { validateCursorBackend(target); },
+  id: "cursor-agent", version: "5", validate: target => { validateCursorBackend(target); },
   plan: (request, context) => planCursor(request, context.stateDir), createParser: createCursorParser,
   probeArgs: [...cursorCommonArgs(), "--version"],
 };
