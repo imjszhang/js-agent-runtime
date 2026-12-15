@@ -5,6 +5,9 @@ during 0.x development, breaking changes increment the minor version.
 
 ## [Unreleased]
 
+- Adapt `deepseek-harness` for `@deepseek-ai/dsh@0.3.0-rc.2` while preserving full backward compatibility with `0.2.0-rc.2` and `0.2.2-rc.5`: disable newly added `cli-account` and `upstream-skills` plugins, disable `web-deepseek-api` (eliminating the inactive-plugin stderr warning), and align `main` with the one-attempt execution boundary by disabling `goal`, `goal-round-driver`, `command-goal`, `tool-goal`, `agent-team`, and `tool-agent-team` while retaining required `0.3.0-rc.2` core services (`deepseek-auth`, `session-data-persisted`, `working-directory-context`, `agent-preset-registry`).
+- Bump DeepSeek Harness adapter version to `3` (superseding v1 on 0.3/0.4 and maintenance v2 from 0.2.3/0.2.4); recreate older plans. Add mode-matrix regression coverage and native loopback checks for forbidden tools, zero inactive-plugin warnings, and `apply_patch` sandbox boundaries.
+
 ## [0.4.1] - 2026-12-15
 
 - Cursor adapter v6 supports per-run HTTP `mcpServers` via the native MCP client and filtered stdio bridge in sandboxed modes. Recreate older plans. No global registration or blanket approval is required.

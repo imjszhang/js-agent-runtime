@@ -51,6 +51,29 @@ test('DSH permissions remain explicit; project skills are scoped to the requeste
   }
   assert.equal(patch(plan(request())).find(e => e.id === 'agent-instructions').disabled, true);
 });
+test('DSH one-attempt profile excludes goal, team, web-api, cli-account and upstream-skills plugins in every mode', () => {
+  for (const permission of ['read-only', 'workspace-write', 'bypass']) {
+    for (const contextMode of ['project', 'snapshot']) {
+      const p = plan(request({ permission, contextMode })), patches = patch(p);
+      assert.equal(p.adapter.version, '3', 'old DSH plans must be recreated');
+      for (const id of [
+        'web-deepseek-api', 'goal', 'goal-round-driver', 'command-goal', 'tool-goal',
+        'agent-team', 'tool-agent-team', 'cli-account', 'upstream-skills',
+      ]) {
+        assert.equal(patches.find(entry => entry.id === id)?.disabled, true, `${permission}/${contextMode}: ${id}`);
+      }
+      // Retain required core/0.3.0-rc.2 services and native file/skill/todo tools.
+      for (const id of [
+        'deepseek-auth', 'session-data-persisted', 'working-directory-context', 'agent-preset-registry',
+        'tool-fs', 'tool-fs-search', 'tool-skill', 'tool-todo',
+      ]) {
+        assert.notEqual(patches.find(entry => entry.id === id)?.disabled, true, `${permission}/${contextMode}: ${id}`);
+      }
+      assert.deepEqual(JSON.parse(p.files.find(file => file.path.endsWith('package.json')).content).dsh.profile.bundles,
+        ['@deepseek-ai/dsh-base', '@deepseek-ai/dsh-headless']);
+    }
+  }
+});
 test('DSH rejects native auth, wrong protocols, configured sentinel, and unsupported reasoning controls', () => {
   const make = backend => { const r = request(); r.target.backend = backend; return r; };
   for (const auth of ['chatgpt', 'claude-config', 'claude-subscription']) assert.throws(() => plan(make({ auth, model: 'model' })), /api-key/);

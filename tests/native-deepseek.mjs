@@ -85,10 +85,17 @@ async function nativeSmoke(cli) {
         assert.ok(!serialized.includes(poisonDescription), 'unselected native skill directory leaked');
         if (current === 0) {
           const tools = new Set((body.tools ?? []).map(tool => tool.name));
+          for (const name of ['create_goal', 'get_goal', 'update_goal',
+            'team_task_create', 'team_task_list', 'team_task_get', 'team_task_update',
+            'schedule_create', 'schedule_list', 'schedule_view', 'schedule_edit',
+            'web_search', 'web_fetch']) {
+            assert.equal(tools.has(name), false, `one-attempt harness exposed forbidden tool: ${name}`);
+          }
           assert.equal(serialized.includes(marker), active.contextMode === 'project', 'project/snapshot rule loading mismatch');
           assert.equal(serialized.includes(description), true, 'workspace skill catalog missing');
           assert.equal(tools.has('skill'), true, 'workspace skill tool missing');
           if (active.permission === 'read-only') assert.equal(tools.has('bash'), false, 'read-only must not expose shell');
+          if (tools.has('apply_patch')) active.actions.splice(-1, 0, ...active.patchActions);
         }
         if (current > 0) {
           const previous = active.actions[current - 1];
@@ -133,6 +140,7 @@ async function nativeSmoke(cli) {
       // A project .env cannot replace the explicitly supplied process-layer credential.
       await writeFile(path.join(workspace, '.env'), 'JS_AGENT_RUNTIME_API_KEY=wrong-project-value\n');
       const inside = path.join(workspace, 'artifact.txt'), outside = path.join(base, 'outside.txt');
+      const insidePatch = path.join(workspace, 'patched.txt'), outsidePatch = path.join(base, 'outside-patch.txt');
       const insideShell = path.join(workspace, 'shell.txt'), outsideShell = path.join(base, 'outside-shell.txt');
       const actions = [{ tool: 'skill', input: { name: 'native-dsh-smoke' } }];
       actions.push({ tool: 'write', input: { file_path: inside, content: 'native artifact\n' },
@@ -146,8 +154,16 @@ async function nativeSmoke(cli) {
         description: 'Verify native shell workspace write boundaries using temporary files.',
       }, expectedFile: insideShell, expectedContent: 'shell artifact\n',
         ...(scenario.permission === 'bypass' ? {} : { absentFile: outsideShell }) });
+      const patchActions = [
+        { tool: 'apply_patch', input: { input: '*** Begin Patch\n*** Add File: patched.txt\n+patched artifact\n*** End Patch' },
+          ...(scenario.permission === 'read-only' ? { expectedDenied: true, absentFile: insidePatch }
+            : { expectedFile: insidePatch, expectedContent: 'patched artifact\n' }) },
+        { tool: 'apply_patch', input: { input: `*** Begin Patch\n*** Add File: ${outsidePatch}\n+outside patch\n*** End Patch` },
+          ...(scenario.permission === 'bypass' ? { expectedFile: outsidePatch, expectedContent: 'outside patch\n' }
+            : { expectedDenied: true, absentFile: outsidePatch }) },
+      ];
       actions.push({});
-      active = { ...scenario, actions, index: 0, requests: [], errors: [] };
+      active = { ...scenario, actions, patchActions, index: 0, requests: [], errors: [] };
       const request = { runId: scenario.name, workspace, prompt: 'Run the deterministic local smoke task. Follow the project skill when available.',
         timeoutMs: 60_000, stateDir: path.join(base, 'state'),
         target: { name: 'native-deepseek-smoke', harness: { adapter: 'deepseek-harness', executable: cli,
@@ -173,6 +189,8 @@ async function nativeSmoke(cli) {
         totalTokens: 16 * actions.length, cachedInputTokens: 2 * actions.length, reasoningTokens: null });
       assert.equal(events.at(-1).type, 'completed');
       assert.ok(events.some(event => event.type === 'tool'));
+      assert.equal(events.some(event => event.type === 'diagnostic' && /did not activate/iu.test(String(event.data?.text ?? ''))), false,
+        `unexpected inactive plugin warning: ${JSON.stringify(events.filter(event => event.type === 'diagnostic'))}`);
       assert.equal(JSON.stringify(events).includes(fakeKey), false);
       if (scenario.permission === 'bypass') assert.equal(await readFile(outsideShell, 'utf8'), 'outside shell\n');
       console.log(`${scenario.name}: local provider, native tools/context, permissions and usage passed (${actions.length} steps)`);
