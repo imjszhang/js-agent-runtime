@@ -5,6 +5,8 @@ during 0.x development, breaking changes increment the minor version.
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-15
+
 - Add a built-in Pi Agent (`pi`) adapter for `@earendil-works/pi-coding-agent` (reviewed against `1.10.0`), supporting isolated `api-key` routing across Responses (`openai-responses`), Anthropic Messages (`anthropic-messages`), and Chat Completions (`openai-completions`), plus `pi-config` using an existing agent directory (`piAgentDir` or `~/.pi/agent`) with explicit models or `model: "configured"`, offline `pi auth check --json --no-refresh` probes, and `reasoningEffort` (`none`→`off`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`).
 - Support `read-only` (`--tools read,grep,find,ls`), `workspace-write`, and `bypass` permission profiles for Pi. In `workspace-write` and `bypass`, a generated runtime extension loaded via `--no-extensions --extension` scrubs credential-shaped environment variables from `bash`/`powershell` tools; `workspace-write` also blocks `write`/`edit` mutations outside the workspace, while documenting that Pi has no built-in OS sandbox for shell commands. Reject `contextMode: "project"` and nonempty `mcpServers`.
 - Parse `pi --mode json` streams strictly, requiring a workspace-matching `session` header, terminal assistant `stopReason: "stop"`, `agent_end` (`willRetry: false`), `agent_settled` (`aborted: false`), and clean exit while keeping unknown/incomplete usage and catalog-estimated costs `null`. Add portable tests (`tests/pi.test.mjs`), example configs (`examples/pi-api.json`, `examples/pi-config.json`), schema definitions, and an opt-in loopback native CLI smoke test (`npm run test:pi-native`).
