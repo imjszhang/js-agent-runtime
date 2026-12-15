@@ -61,6 +61,79 @@ test('Cursor permission levels are explicit and HTTP transport remains opt-in', 
   assert.equal(config(full, 'sandbox.json').type, 'insecure_none');
 });
 
+const mcpServer = { name: 'game', url: 'https://game.invalid/mcp', bearerTokenRef: 'GAME_TOKEN', enabledTools: ['read_game', 'list-games'] };
+
+test('Cursor omitted and empty MCP lists retain the native deny policy on all permission levels', () => {
+  for (const permission of ['read-only', 'workspace-write', 'bypass']) {
+    const r = request({ permission });
+    const absent = plan(r), empty = plan({ ...r, mcpServers: [] });
+    assert.deepEqual(empty.process, absent.process);
+    assert.deepEqual(empty.files, absent.files);
+    assert.equal(empty.mcpCredentials, undefined);
+    assert.ok(!empty.files.some(file => path.basename(file.path) === 'mcp.json'));
+    assert.ok(config(empty, 'cli-config.json').permissions.deny.includes('Mcp(*:*)'));
+    assert.ok(!empty.process.args.join(' ').includes('mcp_tool_call'));
+  }
+  assert.throws(() => plan({ ...request({ permission: 'bypass' }), mcpServers: [mcpServer] }), /Cursor MCP/);
+  const none = plan({ ...request({ permission: 'read-only' }), mcpServers: [{ ...mcpServer, enabledTools: [] }] });
+  assert.ok(config(none, 'cli-config.json').permissions.deny.includes('Mcp(*:*)'));
+  assert.ok(!none.process.args.join(' ').includes('mcp_tool_call'));
+  assert.equal(none.process.args[none.process.args.indexOf('--mode') + 1], 'ask');
+});
+
+test('Cursor MCP bridges only the requested servers, preserving literal, empty and omitted tool policies', () => {
+  const servers = [
+    mcpServer,
+    { name: 'empty', url: 'https://empty.invalid/mcp', bearerTokenRef: 'EMPTY_TOKEN', enabledTools: [] },
+    { name: 'all', url: 'https://all.invalid/mcp', bearerTokenRef: 'ALL_TOKEN' },
+  ];
+  for (const permission of ['read-only', 'workspace-write']) {
+    const r = { ...request({ permission }), mcpServers: servers }, p = plan(r), { args } = p.process;
+    assert.deepEqual(plan(r), p);
+    assert.ok(args.includes('--disable-project-configs'));
+    assert.ok(!args.includes('--approve-mcps') && !args.includes('--force'));
+    assert.equal(args[args.indexOf('--sandbox') + 1], 'enabled');
+    const tools = args[args.indexOf('--allowed-tools') + 1].split(',');
+    assert.ok(tools.includes('mcp_tool_call'));
+    assert.equal(args.includes('--mode'), false);
+    if (permission === 'read-only') {
+      assert.equal(config(p, 'sandbox.json').type, 'workspace_readonly');
+      assert.ok(config(p, 'cli-config.json').permissions.deny.includes('Write(' + r.workspace + '/**)'));
+      assert.ok(!tools.some(tool => /shell|edit|delete|write/.test(tool)));
+    }
+    assert.equal(tools.includes('shell_tool_call'), permission === 'workspace-write');
+    const { allow, deny } = config(p, 'cli-config.json').permissions;
+    assert.deepEqual(allow.filter(s => s.startsWith('Mcp(')).sort(), ['Mcp(all:*)', 'Mcp(game:list-games)', 'Mcp(game:read_game)']);
+    assert.ok(!deny.includes('Mcp(*:*)') && deny.includes('WebFetch(*)'));
+    const file = p.files.find(f => f.path === path.join(p.stateDir, '.cursor', 'mcp.json'));
+    const { mcpServers } = JSON.parse(file.content);
+    assert.deepEqual(Object.keys(mcpServers), servers.map(s => s.name));
+    for (const [i, server] of servers.entries()) {
+      const entry = mcpServers[server.name], tokenEnv = 'JS_AGENT_RUNTIME_MCP_TOKEN_' + i;
+      assert.equal(entry.command, process.execPath);
+      assert.equal(path.basename(entry.args[0]), 'mcp-stdio.js');
+      assert.deepEqual(JSON.parse(entry.args[1]), { url: server.url, tokenEnv,
+        ...(server.enabledTools === undefined ? {} : { enabledTools: server.enabledTools }) });
+      assert.equal(entry.env.NODE_USE_ENV_PROXY, '0');
+      assert.equal(entry.env[tokenEnv], '${env:' + tokenEnv + '}');
+      assert.deepEqual(Object.keys(entry.env).filter(k => k.includes('TOKEN')), [tokenEnv]);
+      assert.deepEqual(p.mcpCredentials[i], { ref: server.bearerTokenRef, envVar: tokenEnv });
+      assert.equal(p.process.env[tokenEnv], undefined);
+    }
+  }
+});
+
+test('Cursor login MCP preload keeps the pending stall preload until entry validation', { skip: process.platform !== 'darwin' }, () => {
+  const r = request({ nativeStallTimeoutMs: 120_000 }, { auth: 'cursor-login' });
+  const p = plan({ ...r, mcpServers: [mcpServer] });
+  const mcp = p.files.find(f => path.basename(f.path) === 'mcp-home.cjs');
+  const env = { ...p.process.env }, nodeOs = {};
+  const modules = { 'node:os': nodeOs, 'node:path': path, 'node:module': { syncBuiltinESMExports() {} } };
+  runInNewContext(mcp.content, { process: { env }, require: name => modules[name] });
+  assert.equal(nodeOs.homedir(), p.stateDir);
+  assert.equal(env.NODE_OPTIONS, planCursorRuntime(p.stateDir, 120_000).env.NODE_OPTIONS);
+});
+
 test('Cursor rejects provider routing, foreign auth/options, path patterns and unsupported versions', () => {
   for (const backend of [{ auth: 'api-key' }, { auth: 'claude-subscription' }, { provider: 'deepseek' }, { protocol: 'responses' }, { baseURL: 'https://api.example' }, { reasoningEffort: 'high' }, { apiKeyEnv: 'bad-name' }, { model: 'configured' }]) assert.throws(() => plan(request({}, backend)));
   for (const nativeStallTimeoutMs of [29_999, 300_001, 30_000.5, NaN]) assert.throws(() => plan(request({ nativeStallTimeoutMs })));
@@ -111,7 +184,7 @@ test('Windows Cursor launches node.exe with the sibling index.js', { skip: proce
 test('Cursor login defaults to current HOME on macOS, allows explicit opt-out and reports safe metadata', { skip: process.platform !== 'darwin' }, () => {
   const r = request({}, { auth: 'cursor-login' });
   const p = plan(r), metadata = cursorLoginProcess(r, '/tmp/cursor-account'), version = cursorVersionProcess(r, '/tmp/cursor-version');
-  assert.equal(p.adapter.version, '5');
+  assert.equal(p.adapter.version, '6');
   assert.equal(p.process.env.HOME, os.homedir()); assert.equal(p.process.env.USERPROFILE, os.homedir());
   assert.equal(metadata.env.HOME, os.homedir()); assert.equal(metadata.env.USERPROFILE, os.homedir());
   assert.equal(version.env.HOME, path.resolve('/tmp/cursor-version'));
@@ -182,7 +255,13 @@ else {assert.equal(args[args.indexOf('--sandbox')+1],'disabled');assert.equal(ar
 if(!args.includes('--force'))assert.equal(tool.stdout,'unset|unset|'+process.env.XDG_CONFIG_HOME.replace(/\\/\\.config$/,''));
 else {assert.equal(args[args.indexOf('--sandbox')+1],'disabled');assert.equal(args.includes('--allowed-tools'),false);assert.equal(process.env.SHELL,'/bin/bash');assert.equal(tool.stdout,process.env.CURSOR_API_KEY+'|unset|'+process.env.HOME);}`;
   await writeFile(logic, `import fs from 'node:fs'; import path from 'node:path'; import assert from 'node:assert/strict'; import cp from 'node:child_process';
+import { homedir } from 'node:os';
 const args=process.argv.slice(2), mode=process.env.FAKE_SCENARIO;
+if (args.includes('--version') || args.includes('status')) {
+  assert.equal(process.env.JS_AGENT_RUNTIME_MCP_TOKEN_0, undefined);
+  assert.equal(process.env.NODE_OPTIONS, undefined);
+  assert.equal(fs.existsSync(path.join(process.env.CURSOR_CONFIG_DIR, 'mcp.json')), false);
+}
 const tip='Tip: You can start the Cursor CLI with \`agent\` (same as \`cursor-agent\`).';
 if(mode==='stderr-tip') process.stderr.write(tip+'\\n');
 if(args.includes('--version')) { assert.equal(process.env.CURSOR_API_KEY,undefined); assert.equal(process.env.NODE_OPTIONS,undefined); assert.equal(process.env.AGENT_CLI_CREDENTIAL_STORE,'memory'); if(mode==='stdout-tip') console.log(tip); console.log(mode==='version'?'unreviewed':(process.env.FAKE_VERSION || ${JSON.stringify(CURSOR_AGENT_VERSION)})); process.exit(0); }
@@ -194,6 +273,18 @@ if(process.env.AGENT_CLI_CREDENTIAL_STORE==='memory')assert.ok(process.env.CURSO
 ${toolCheck}
 const emit=e=>console.log(JSON.stringify(e));
 emit({type:'system',subtype:'init',session_id:'ses_cursor',cwd:mode==='workspace'?'/wrong':process.cwd(),apiKeySource:process.env.AGENT_CLI_CREDENTIAL_STORE==='default'?'login':'env',permissionMode:'default'});
+if (mode === 'mcp') {
+  const token = process.env.JS_AGENT_RUNTIME_MCP_TOKEN_0;
+  assert.ok(token);
+  assert.equal(process.env.NODE_OPTIONS, undefined);
+  const configDir = path.join(homedir(), '.cursor');
+  assert.equal(fs.realpathSync(configDir), fs.realpathSync(process.env.CURSOR_CONFIG_DIR));
+  if (process.env.AGENT_CLI_CREDENTIAL_STORE === 'default') assert.notEqual(homedir(), process.env.HOME);
+  const config = fs.readFileSync(path.join(configDir, 'mcp.json'), 'utf8');
+  assert.ok(!config.includes(token) && !args.join(' ').includes(token));
+  assert.deepEqual(Object.keys(JSON.parse(config).mcpServers), ['game']);
+  emit({type:'tool_call',subtype:'completed',session_id:'ses_cursor',tool_call:{text:token}});
+}
 if(mode==='hang')setInterval(()=>{},1000);else{
  if(mode==='malformed')console.log('not JSON'); if(mode==='error')emit({type:'error',message:'failure '+process.env.CURSOR_API_KEY});
  if(mode!=='missing')emit({type:'result',subtype:'success',is_error:false,session_id:'ses_cursor',request_id:'req_cursor',result:'done '+(process.env.CURSOR_API_KEY??''),usage:{input_tokens:99}});
@@ -214,6 +305,29 @@ test('Cursor executes through native launcher, scrubs tool credentials and persi
   await assert.rejects(access(f.request.stateDir));
 });
 
+for (const auth of ['cursor-api-key', 'cursor-login']) {
+  test('Cursor MCP stays in the task home and skips metadata with ' + auth,
+    { skip: auth === 'cursor-login' && process.platform !== 'darwin' }, async t => {
+      const f = await fixture(t, auth), events = [], refs = [];
+      f.request.mcpServers = [mcpServer];
+      const p = plan(f.request), env = { FAKE_SCENARIO: 'mcp' };
+      if (auth === 'cursor-login') assert.equal(p.process.env.HOME, os.homedir());
+      const checked = await probe(p, { checkExecutable: true, checkLogin: true, env });
+      assert.ok(checked.ok, JSON.stringify(checked.checks));
+      await assert.rejects(access(p.stateDir));
+      const token = 'test-private-mcp-game-token';
+      const result = await run(p, { runDir: f.options.runDir, env, onEvent: event => events.push(event),
+        resolveCredential(ref) { refs.push(ref); return ref === 'GAME_TOKEN' ? token : f.options.resolveCredential(ref); } });
+      assert.equal(result.status, 'completed', result.error);
+      assert.deepEqual(refs, auth === 'cursor-login' ? ['GAME_TOKEN'] : ['CURSOR_API_KEY', 'GAME_TOKEN']);
+      assert.ok(events.some(event => event.type === 'tool'));
+      const logs = await Promise.all((await readdir(f.options.runDir)).map(file => readFile(path.join(f.options.runDir, file), 'utf8')));
+      assert.equal(JSON.stringify({ events, logs, result }).includes(token), false);
+      await assert.rejects(access(p.stateDir));
+      await assert.rejects(access(path.join(p.request.workspace, '.cursor')));
+    });
+}
+
 test('Cursor explicit bypass executes with native shell and disabled sandbox', async t => {
   const f = await fixture(t); f.request.target.harness.permission = 'bypass';
   const r = await run(plan(f.request), f.options);
@@ -226,7 +340,7 @@ test('Cursor accepts all reviewed builds including 2026.12.04-3564be9 and 2026.1
   for (const version of CURSOR_AGENT_VERSIONS) {
     const f = await fixture(t);
     const execution = plan(f.request);
-    assert.equal(execution.adapter.version, '5');
+    assert.equal(execution.adapter.version, '6');
     const probed = await probe(execution, { checkExecutable: true, env: { FAKE_VERSION: version } });
     assert.equal(probed.ok, true, `${version}: ${JSON.stringify(probed)}`);
     assert.equal(probed.checks[0].message, version);
@@ -421,7 +535,7 @@ test('Windows Cursor shell isolates host directories and removes credentials whi
   const command = [
     loadWindowsTestJson,
     '$result = @{}',
-    "foreach ($name in @('HOME','USERPROFILE','APPDATA','LOCALAPPDATA','HOMEDRIVE','HOMEPATH','HTTP_PROXY','https_proxy','CURSOR_API_KEY','CUSTOM_PROXY','NODE_OPTIONS','NODE_PATH','BASH_ENV','ENV')) { $result[$name] = [Environment]::GetEnvironmentVariable($name) }",
+    "foreach ($name in @('HOME','USERPROFILE','APPDATA','LOCALAPPDATA','HOMEDRIVE','HOMEPATH','HTTP_PROXY','https_proxy','CURSOR_API_KEY','JS_AGENT_RUNTIME_MCP_TOKEN_0','CUSTOM_PROXY','NODE_OPTIONS','NODE_PATH','BASH_ENV','ENV')) { $result[$name] = [Environment]::GetEnvironmentVariable($name) }",
     '[Console]::Out.Write(($result | ConvertTo-Json -Compress))',
   ].join('; ');
   for (const file of f.shell.files) {
@@ -429,7 +543,7 @@ test('Windows Cursor shell isolates host directories and removes credentials whi
       env: { ...baseEnvironment(), ...f.shell.env, SystemRoot: process.env.SystemRoot,
         HOME: inheritedHome, USERPROFILE: inheritedHome, APPDATA: path.join(inheritedAppData, 'Roaming'), LOCALAPPDATA: path.join(inheritedAppData, 'Local'),
         HOMEDRIVE: 'Z:', HOMEPATH: '\\host-profile', HTTP_PROXY: 'http://standard', https_proxy: 'http://lowercase',
-        CURSOR_API_KEY: 'private', CUSTOM_PROXY: 'custom', NODE_OPTIONS: 'bad-option', NODE_PATH: 'host-modules', BASH_ENV: 'host-startup', ENV: 'host-env' },
+        CURSOR_API_KEY: 'private', JS_AGENT_RUNTIME_MCP_TOKEN_0: 'private-mcp', CUSTOM_PROXY: 'custom', NODE_OPTIONS: 'bad-option', NODE_PATH: 'host-modules', BASH_ENV: 'host-startup', ENV: 'host-env' },
     }, { timeoutMs: 15000 });
     assert.equal(result.exitCode, 0, JSON.stringify(result));
     const actual = JSON.parse(result.stdout), root = path.parse(f.home).root;
@@ -439,7 +553,7 @@ test('Windows Cursor shell isolates host directories and removes credentials whi
     assert.equal(actual.HOMEDRIVE, root.replace(/[\\/]+$/, ''));
     assert.equal(actual.HOMEPATH, path.sep + path.relative(root, f.home));
     assert.equal(actual.HTTP_PROXY, 'http://standard'); assert.equal(actual.https_proxy, 'http://lowercase');
-    for (const name of ['CURSOR_API_KEY', 'CUSTOM_PROXY', 'NODE_OPTIONS', 'NODE_PATH', 'BASH_ENV', 'ENV']) assert.equal(actual[name], null, name);
+    for (const name of ['CURSOR_API_KEY', 'JS_AGENT_RUNTIME_MCP_TOKEN_0', 'CUSTOM_PROXY', 'NODE_OPTIONS', 'NODE_PATH', 'BASH_ENV', 'ENV']) assert.equal(actual[name], null, name);
   }
 });
 
@@ -447,9 +561,9 @@ test('Cursor shell preserves standard proxies, skips rc files and removes creden
   const f = await fixture(t), home = path.join(f.root, "shell 'quoted"), shell = planCursorShell(home);
   for (const file of shell.files) { await mkdir(path.dirname(file.path), { recursive: true }); await writeFile(file.path, file.content, { mode: file.mode }); }
   const rc = path.join(f.root, 'rc'); await writeFile(rc, 'exit 88\n');
-  const result = await runProcess({ executable: shell.env.SHELL, args: ['-c', 'printf "%s|%s|%s|%s|%s" "$HTTP_PROXY" "$https_proxy" "${CURSOR_API_KEY-unset}" "${CUSTOM_PROXY-unset}" "$HOME"'], cwd: f.root, stdin: '',
-    env: { ...shell.env, HTTP_PROXY: 'http://standard', https_proxy: 'http://lowercase', CURSOR_API_KEY: 'private', CUSTOM_PROXY: 'custom', BASH_ENV: rc, NODE_OPTIONS: 'bad-option' } }, { timeoutMs: 3000 });
-  assert.equal(result.exitCode, 0, result.stderr); assert.equal(result.stdout, `http://standard|http://lowercase|unset|unset|${home}`);
+  const result = await runProcess({ executable: shell.env.SHELL, args: ['-c', 'printf "%s|%s|%s|%s|%s|%s" "$HTTP_PROXY" "$https_proxy" "${CURSOR_API_KEY-unset}" "${JS_AGENT_RUNTIME_MCP_TOKEN_0-unset}" "${CUSTOM_PROXY-unset}" "$HOME"'], cwd: f.root, stdin: '',
+    env: { ...shell.env, HTTP_PROXY: 'http://standard', https_proxy: 'http://lowercase', CURSOR_API_KEY: 'private', JS_AGENT_RUNTIME_MCP_TOKEN_0: 'private-mcp', CUSTOM_PROXY: 'custom', BASH_ENV: rc, NODE_OPTIONS: 'bad-option' } }, { timeoutMs: 3000 });
+  assert.equal(result.exitCode, 0, result.stderr); assert.equal(result.stdout, `http://standard|http://lowercase|unset|unset|unset|${home}`);
 });
 
 const ANCHOR = 'const n=null!==(t=be(null==e?void 0:e.failTimeoutMs))&&void 0!==t?t:3e4,r=be(null==e?void 0:e.advisoryTimeoutMs)';

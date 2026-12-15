@@ -1,0 +1,24 @@
+{
+  "runId": "cursor-mcp-read",
+  "workspace": "/absolute/path/to/staged-workspace",
+  "prompt": "Use the example MCP server's server_info tool and report its version.",
+  "target": {
+    "name": "cursor-mcp",
+    "harness": {
+      "adapter": "cursor-agent",
+      "executable": "cursor-agent",
+      "permission": "read-only",
+      "useHttp1ForAgent": true
+    },
+    "backend": { "auth": "cursor-login", "model": "auto" }
+  },
+  "mcpServers": [
+    {
+      "name": "example",
+      "url": "http://127.0.0.1:4732/mcp",
+      "bearerTokenRef": "EXAMPLE_MCP_TOKEN",
+      "enabledTools": ["server_info"]
+    }
+  ],
+  "timeoutMs": 300000
+}

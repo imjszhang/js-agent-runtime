@@ -33,7 +33,15 @@ test('MCP schema rejects ambiguous names, URLs, tool patterns, credentials and u
   }
   assert.throws(() => plan({ ...request(), mcpServers: [server, server] }), /unique/);
   assert.throws(() => plan({ ...request(), mcpServers: Array.from({ length: 17 }, (_, i) => ({ ...server, name: `s${i}` })) }), /16/);
-  for (const adapter of ['opencode', 'cursor-agent', 'antigravity', 'pi']) assert.throws(() => plan(request(adapter)), /Explicit MCP/);
+  for (const adapter of ['opencode', 'antigravity', 'pi']) assert.throws(() => plan(request(adapter)), /Explicit MCP/);
+});
+test('request schema allows explicit MCP on sandboxed Cursor only', async () => {
+  const schema = JSON.parse(await readFile(new URL('../schema/request.schema.json', import.meta.url), 'utf8'));
+  const rule = schema.allOf.find(item => item.if?.properties?.mcpServers?.minItems === 1);
+  const harness = rule.then.properties.target.properties.harness;
+  assert.ok(harness.properties.adapter.enum.includes('cursor-agent'));
+  assert.equal(harness.not.properties.adapter.const, 'cursor-agent');
+  assert.equal(harness.not.properties.permission.const, 'bypass');
 });
 test('MCP plans only carry credential references and native tool restrictions', () => {
   const p = plan(request());

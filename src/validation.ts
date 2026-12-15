@@ -136,7 +136,9 @@ export function validateRequest(value: unknown): RunRequest {
   if (raw.stateDir !== undefined) result.stateDir = absolute(raw.stateDir, "stateDir");
   if (raw.mcpServers !== undefined) {
     if (!Array.isArray(raw.mcpServers) || raw.mcpServers.length > 16) throw new Error("mcpServers must be an array of at most 16 explicit HTTP servers");
-    if (raw.mcpServers.length && !["codex", "claude-code", "deepseek-harness"].includes(result.target.harness.adapter)) throw new Error("Explicit MCP servers require Codex, Claude Code or DeepSeek Harness");
+    if (raw.mcpServers.length && !["codex", "claude-code", "deepseek-harness", "cursor-agent"].includes(result.target.harness.adapter)) throw new Error("Explicit MCP servers require Codex, Claude Code, DeepSeek Harness or Cursor Agent");
+    if (raw.mcpServers.length && result.target.harness.adapter === "cursor-agent" && result.target.harness.permission === "bypass")
+      throw new Error("Cursor MCP requires read-only or workspace-write permission to isolate credentials");
     const names = new Set<string>();
     result.mcpServers = raw.mcpServers.map(value => {
       const server = record(value, "MCP server"); keys(server, ["name", "url", "bearerTokenRef", "enabledTools"], "MCP server");
