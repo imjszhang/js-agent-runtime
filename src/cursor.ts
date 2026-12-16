@@ -10,7 +10,7 @@ import { absolute, envName, keys, overlaps, record, text } from "./validation.js
 import type { Adapter, AdapterPlan, ProcessPlan, RunRequest, Target } from "./types.js";
 
 /** Stream format reviewed against these builds. The stall preload remains bound to the first. */
-export const CURSOR_AGENT_VERSIONS = ["2026.07.23-e383d2b", "2026.10.22-27dcf5f", "2026.12.04-3564be9", "2026.12.14-b001b4d"] as const;
+export const CURSOR_AGENT_VERSIONS = ["2026.07.23-e383d2b", "2026.10.22-27dcf5f", "2026.12.04-3564be9", "2026.12.14-b001b4d", "2026.12.15-99da7c2"] as const;
 export const CURSOR_AGENT_VERSION = CURSOR_AGENT_VERSIONS[0];
 export type CursorAuth = "cursor-login" | "cursor-api-key";
 type CursorBackend = { auth: CursorAuth; model: string; apiKeyEnv?: string };
@@ -157,7 +157,7 @@ export function planCursor(request: RunRequest, stateDir: string): AdapterPlan {
 }
 
 export const cursorAdapter: Adapter = {
-  id: "cursor-agent", version: "6", validate: target => { validateCursorBackend(target); },
+  id: "cursor-agent", version: "7", validate: target => { validateCursorBackend(target); },
   plan: (request, context) => planCursor(request, context.stateDir), createParser: createCursorParser,
   probeArgs: [...cursorCommonArgs(), "--version"],
 };
