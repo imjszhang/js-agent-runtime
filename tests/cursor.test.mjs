@@ -138,10 +138,11 @@ test('Cursor rejects provider routing, foreign auth/options, path patterns and u
   for (const backend of [{ auth: 'api-key' }, { auth: 'claude-subscription' }, { provider: 'deepseek' }, { protocol: 'responses' }, { baseURL: 'https://api.example' }, { reasoningEffort: 'high' }, { apiKeyEnv: 'bad-name' }, { model: 'configured' }]) assert.throws(() => plan(request({}, backend)));
   for (const nativeStallTimeoutMs of [29_999, 300_001, 30_000.5, NaN]) assert.throws(() => plan(request({ nativeStallTimeoutMs })));
   assert.throws(() => plan({ ...request(), workspace: '/tmp/pattern[workspace]' }), /pattern/);
-  assert.deepEqual([...CURSOR_AGENT_VERSIONS], ['2026.07.23-e383d2b', '2026.10.22-27dcf5f', '2026.12.04-3564be9', '2026.12.14-b001b4d']);
+  assert.deepEqual([...CURSOR_AGENT_VERSIONS], ['2026.07.23-e383d2b', '2026.10.22-27dcf5f', '2026.12.04-3564be9', '2026.12.14-b001b4d', '2026.12.15-99da7c2']);
   assert.doesNotThrow(() => assertCursorAgentVersion(`${CURSOR_AGENT_VERSION}\n`));
   assert.doesNotThrow(() => assertCursorAgentVersion("2026.12.04-3564be9"));
   assert.doesNotThrow(() => assertCursorAgentVersion('2026.12.14-b001b4d\n'));
+  assert.doesNotThrow(() => assertCursorAgentVersion('2026.12.15-99da7c2\n'));
   assert.doesNotThrow(() => assertCursorAgentVersion(`${CURSOR_AGENT_VERSIONS[1]}\n`));
   assert.throws(() => assertCursorAgentVersion('2026.07.24-other'), /reviewed version/);
   const other = request(); other.target.harness.adapter = 'codex'; other.target.harness.useHttp1ForAgent = true;
@@ -184,7 +185,7 @@ test('Windows Cursor launches node.exe with the sibling index.js', { skip: proce
 test('Cursor login defaults to current HOME on macOS, allows explicit opt-out and reports safe metadata', { skip: process.platform !== 'darwin' }, () => {
   const r = request({}, { auth: 'cursor-login' });
   const p = plan(r), metadata = cursorLoginProcess(r, '/tmp/cursor-account'), version = cursorVersionProcess(r, '/tmp/cursor-version');
-  assert.equal(p.adapter.version, '6');
+  assert.equal(p.adapter.version, '7');
   assert.equal(p.process.env.HOME, os.homedir()); assert.equal(p.process.env.USERPROFILE, os.homedir());
   assert.equal(metadata.env.HOME, os.homedir()); assert.equal(metadata.env.USERPROFILE, os.homedir());
   assert.equal(version.env.HOME, path.resolve('/tmp/cursor-version'));
@@ -193,9 +194,10 @@ test('Cursor login defaults to current HOME on macOS, allows explicit opt-out an
   assert.equal(cursorEnvironment('/tmp/cursor-account', 'cursor-login', false).HOME, '/tmp/cursor-account');
   assert.equal(plan(request({ useCurrentUserHomeForLogin: false }, { auth: 'cursor-login' })).process.env.HOME, plan(request({ useCurrentUserHomeForLogin: false }, { auth: 'cursor-login' })).stateDir);
   assert.equal(cursorEnvironment('/tmp/cursor-account', 'cursor-api-key').HOME, '/tmp/cursor-account');
-  const status = parseCursorAccountStatus(JSON.stringify({ status: 'authenticated', isAuthenticated: true, hasAccessToken: true, hasRefreshToken: true, email: 'hidden@example.com', accessToken: 'never-return' }));
+  const status = parseCursorAccountStatus(JSON.stringify({ status: 'authenticated', isAuthenticated: true, hasAccessToken: true, hasRefreshToken: true, email: 'hidden@example.com', accessToken: 'never-return', dpopKeyProtection: 'hardware', dpopKeyProvider: 'darwin-enclave' }));
   assert.deepEqual(status, { auth: 'cursor-login', credentialPresent: true, verified: false });
   assert.equal(JSON.stringify(status).includes('hidden'), false);
+  assert.equal(JSON.stringify(status).includes('dpop'), false);
   assert.equal(parseCursorAccountStatus(JSON.stringify({ status: 'partially-authenticated', isAuthenticated: false, hasAccessToken: true, hasRefreshToken: false })).credentialPresent, false);
   assert.throws(() => parseCursorAccountStatus(JSON.stringify({ status: 'authenticated', isAuthenticated: false, hasAccessToken: true, hasRefreshToken: true })), /inconsistent/);
 });
@@ -221,7 +223,7 @@ test('Cursor output uses terminal result and leaves unknown usage, cost and mode
 
 test('Cursor requires consistent initialization and terminal proof, and rejects all later events', () => {
   for (const events of [[], [init()], [final], [init(), init(), final], [init(), { ...final, is_error: true }], [init(), { ...final, is_error: true, result: '' }], [init(), { ...final, subtype: 'failure' }],
-    [init(), { ...final, session_id: 'other' }], [{ ...init(), cwd: '/other' }, final], [{ ...init(), apiKeySource: 'login' }, final],
+    [init(), { ...final, session_id: 'other' }], [{ ...init(), cwd: '/other' }, final], [{ ...init(), apiKeySource: 'login' }, final], [{ ...init(), apiKeySource: 'file' }, final],
     [null, init(), final], [init(), final, final], [init(), final, { type: 'future' }], [init(), { type: 'error', message: 'bad' }, final], [init(), { type: 'error', message: '' }, final]]) {
     const r = parsed(events); assert.equal(r.completed, false, JSON.stringify(events)); assert.equal(r.failed, true); assert.ok(r.error && r.error.trim().length > 0, JSON.stringify(events));
   }
@@ -336,11 +338,11 @@ test('Cursor explicit bypass executes with native shell and disabled sandbox', a
   await assert.rejects(access(f.request.stateDir));
 });
 
-test('Cursor accepts all reviewed builds including 2026.12.04-3564be9 and 2026.12.14-b001b4d across probe and run', async t => {
+test('Cursor accepts all reviewed builds including 2026.12.14-b001b4d and 2026.12.15-99da7c2 across probe and run', async t => {
   for (const version of CURSOR_AGENT_VERSIONS) {
     const f = await fixture(t);
     const execution = plan(f.request);
-    assert.equal(execution.adapter.version, '6');
+    assert.equal(execution.adapter.version, '7');
     const probed = await probe(execution, { checkExecutable: true, env: { FAKE_VERSION: version } });
     assert.equal(probed.ok, true, `${version}: ${JSON.stringify(probed)}`);
     assert.equal(probed.checks[0].message, version);
@@ -350,6 +352,8 @@ test('Cursor accepts all reviewed builds including 2026.12.04-3564be9 and 2026.1
     assert.equal(ran.usage, null);
     assert.equal(ran.cost, null);
   }
+  const f = await fixture(t);
+  await assert.rejects(probe(plan(f.request), { checkExecutable: true, env: { CURSOR_API_KEY_FILE: '/tmp/key.txt' } }), /Protected environment override/);
 });
 
 test('Cursor preflight rejects unreviewed versions and .cursor input before native task execution', async t => {
@@ -561,9 +565,9 @@ test('Cursor shell preserves standard proxies, skips rc files and removes creden
   const f = await fixture(t), home = path.join(f.root, "shell 'quoted"), shell = planCursorShell(home);
   for (const file of shell.files) { await mkdir(path.dirname(file.path), { recursive: true }); await writeFile(file.path, file.content, { mode: file.mode }); }
   const rc = path.join(f.root, 'rc'); await writeFile(rc, 'exit 88\n');
-  const result = await runProcess({ executable: shell.env.SHELL, args: ['-c', 'printf "%s|%s|%s|%s|%s|%s" "$HTTP_PROXY" "$https_proxy" "${CURSOR_API_KEY-unset}" "${JS_AGENT_RUNTIME_MCP_TOKEN_0-unset}" "${CUSTOM_PROXY-unset}" "$HOME"'], cwd: f.root, stdin: '',
-    env: { ...shell.env, HTTP_PROXY: 'http://standard', https_proxy: 'http://lowercase', CURSOR_API_KEY: 'private', JS_AGENT_RUNTIME_MCP_TOKEN_0: 'private-mcp', CUSTOM_PROXY: 'custom', BASH_ENV: rc, NODE_OPTIONS: 'bad-option' } }, { timeoutMs: 3000 });
-  assert.equal(result.exitCode, 0, result.stderr); assert.equal(result.stdout, `http://standard|http://lowercase|unset|unset|unset|${home}`);
+  const result = await runProcess({ executable: shell.env.SHELL, args: ['-c', 'printf "%s|%s|%s|%s|%s|%s|%s" "$HTTP_PROXY" "$https_proxy" "${CURSOR_API_KEY-unset}" "${CURSOR_API_KEY_FILE-unset}" "${JS_AGENT_RUNTIME_MCP_TOKEN_0-unset}" "${CUSTOM_PROXY-unset}" "$HOME"'], cwd: f.root, stdin: '',
+    env: { ...shell.env, HTTP_PROXY: 'http://standard', https_proxy: 'http://lowercase', CURSOR_API_KEY: 'private', CURSOR_API_KEY_FILE: '/tmp/private-key-file', JS_AGENT_RUNTIME_MCP_TOKEN_0: 'private-mcp', CUSTOM_PROXY: 'custom', BASH_ENV: rc, NODE_OPTIONS: 'bad-option' } }, { timeoutMs: 3000 });
+  assert.equal(result.exitCode, 0, result.stderr); assert.equal(result.stdout, `http://standard|http://lowercase|unset|unset|unset|unset|${home}`);
 });
 
 const ANCHOR = 'const n=null!==(t=be(null==e?void 0:e.failTimeoutMs))&&void 0!==t?t:3e4,r=be(null==e?void 0:e.advisoryTimeoutMs)';
