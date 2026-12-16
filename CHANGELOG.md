@@ -5,6 +5,8 @@ during 0.x development, breaking changes increment the minor version.
 
 ## [Unreleased]
 
+## [0.4.2] - 2026-12-16
+
 - Support Cursor CLI `2026.12.15-99da7c2` additively with Cursor adapter version 7 (recreate older plans), retaining all prior reviewed builds (`2026.07.23-e383d2b`, `2026.10.22-27dcf5f`, `2026.12.04-3564be9`, `2026.12.14-b001b4d`) and v6 explicit MCP support, plus regression tests for all allowlisted builds, `status --format json` DPoP metadata redaction, `apiKeySource: "file"` fail-closed validation, and `CURSOR_API_KEY_FILE` operational-env/shell protection. The optional `nativeStallTimeoutMs` preload remains pinned to `2026.07.23-e383d2b` and fails closed on newer bundles.
 - Adapt `deepseek-harness` for `@deepseek-ai/dsh@0.3.0-rc.2` while preserving full backward compatibility with `0.2.0-rc.2` and `0.2.2-rc.5`: disable newly added `cli-account` and `upstream-skills` plugins, disable `web-deepseek-api` (eliminating the inactive-plugin stderr warning), and align `main` with the one-attempt execution boundary by disabling `goal`, `goal-round-driver`, `command-goal`, `tool-goal`, `agent-team`, and `tool-agent-team` while retaining required `0.3.0-rc.2` core services (`deepseek-auth`, `session-data-persisted`, `working-directory-context`, `agent-preset-registry`).
 - Bump DeepSeek Harness adapter version to `3` (superseding v1 on 0.3/0.4 and maintenance v2 from 0.2.3/0.2.4); recreate older plans. Add mode-matrix regression coverage and native loopback checks for forbidden tools, zero inactive-plugin warnings, and `apply_patch` sandbox boundaries.
@@ -79,3 +81,14 @@ during 0.x development, breaking changes increment the minor version.
 - Portable fake-CLI tests and optional native integration checks.
 
 This records the GitHub source release; npm availability is tracked separately.
+
+[Unreleased]: https://github.com/imjszhang/js-agent-runtime/compare/v0.4.2...HEAD
+[0.4.2]: https://github.com/imjszhang/js-agent-runtime/compare/v0.4.1...v0.4.2
+[0.4.1]: https://github.com/imjszhang/js-agent-runtime/compare/v0.4.0...v0.4.1
+[0.4.0]: https://github.com/imjszhang/js-agent-runtime/compare/v0.3.2...v0.4.0
+[0.3.2]: https://github.com/imjszhang/js-agent-runtime/compare/v0.3.1...v0.3.2
+[0.3.1]: https://github.com/imjszhang/js-agent-runtime/compare/v0.3.0...v0.3.1
+[0.3.0]: https://github.com/imjszhang/js-agent-runtime/compare/v0.2.2...v0.3.0
+[0.2.2]: https://github.com/imjszhang/js-agent-runtime/compare/v0.2.1...v0.2.2
+[0.2.1]: https://github.com/imjszhang/js-agent-runtime/compare/v0.1.0...v0.2.1
+[0.1.0]: https://github.com/imjszhang/js-agent-runtime/releases/tag/v0.1.0
