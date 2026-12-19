@@ -13,6 +13,7 @@
     "maxOutputBytes": {"type": "integer", "minimum": 1024, "maximum": 134217728},
     "terminationGraceMs": {"type": "integer", "minimum": 0, "maximum": 30000},
     "stateDir": {"$ref": "#/$defs/absolutePath"},
+    "strictTools": {"const": true},
     "mcpServers": {"type": "array", "maxItems": 16, "items": {"$ref": "#/$defs/mcpServer"}},
     "target": {
       "type": "object",

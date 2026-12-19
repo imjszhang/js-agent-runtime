@@ -101,7 +101,7 @@ export function planCursor(request: RunRequest, stateDir: string): AdapterPlan {
   const runtime = request.target.harness.nativeStallTimeoutMs === undefined ? undefined : planCursorRuntime(home, request.target.harness.nativeStallTimeoutMs);
   const env = { ...cursorEnvironment(home, backend.auth, request.target.harness.useCurrentUserHomeForLogin), ...shell.env, ...runtime?.env, GIT_CEILING_DIRECTORIES: workspace };
   const mcp = planCursorMcp(request.mcpServers ?? [], home, env);
-  const tools = ["glob_tool_call", "grep_tool_call", "read_tool_call", "ls_tool_call", ...(writable ? ["shell_tool_call", "delete_tool_call", "edit_tool_call", "write_shell_stdin_tool_call"] : [])];
+  const tools: string[] = request.strictTools ? [] : ["glob_tool_call", "grep_tool_call", "read_tool_call", "ls_tool_call", ...(writable ? ["shell_tool_call", "delete_tool_call", "edit_tool_call", "write_shell_stdin_tool_call"] : [])];
   // Cursor Ask treats all operations as observation, including authorized MCP
   // actions. Keep the local read-only sandbox and tool set in Agent mode.
   const ask = !writable && !mcp.allow.length;
@@ -115,8 +115,8 @@ export function planCursor(request: RunRequest, stateDir: string): AdapterPlan {
         permissions: {
           // Shell(*) makes the pinned native CLI select insecure_none. Let its
           // sandbox preapprove only commands within the declared policy.
-          allow: [`Read(${workspace}/**)`, ...(writable ? [`Write(${workspace}/**)`] : []), ...mcp.allow],
-          deny: [`Read(${home}/**)`, `Write(${home}/**)`, `Write(${workspace}/.cursor/**)`, ...(!writable && !ask ? [`Write(${workspace}/**)`] : []), ...(mcp.allow.length ? [] : ["Mcp(*:*)"]), "WebFetch(*)"],
+          allow: [...(request.strictTools ? [] : [`Read(${workspace}/**)`]), ...(writable ? [`Write(${workspace}/**)`] : []), ...mcp.allow],
+          deny: [...(request.strictTools ? ["Read(*)", "Write(*)", "Shell(*)"] : []), `Read(${home}/**)`, `Write(${home}/**)`, `Write(${workspace}/.cursor/**)`, ...(!writable && !ask ? [`Write(${workspace}/**)`] : []), ...(mcp.allow.length ? [] : ["Mcp(*:*)"]), "WebFetch(*)"],
         }, sandbox: { mode: "enabled", networkAccess: "user_config_only" },
       }, null, 2) + "\n" },
       { path: path.join(home, ".cursor", "sandbox.json"), content: JSON.stringify({

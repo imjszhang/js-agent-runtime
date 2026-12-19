@@ -32,6 +32,8 @@ export type RunRequest = {
   maxOutputBytes?: number; terminationGraceMs?: number; stateDir?: string;
   /** Explicit HTTP servers only; never imports user or workspace MCP configuration. */
   mcpServers?: McpServer[];
+  /** Require one loopback server, an explicit tool list and no built-in tools. */
+  strictTools?: true;
 };
 export type PlannedFile = { path: string; content: string; mode?: 0o600 | 0o700; encoding?: "utf8" | "latin1" };
 export type ProcessPlan = { executable: string; args: string[]; cwd: string; stdin: string; env: Record<string, string> };

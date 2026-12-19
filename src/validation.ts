@@ -128,12 +128,16 @@ export function validateBackend(target: Target): Backend {
   return { ...raw, model } as Backend;
 }
 export function validateRequest(value: unknown): RunRequest {
-  const raw = record(value, "request"); keys(raw, ["runId", "workspace", "prompt", "target", "timeoutMs", "maxOutputBytes", "terminationGraceMs", "stateDir", "mcpServers"], "request");
+  const raw = record(value, "request"); keys(raw, ["runId", "workspace", "prompt", "target", "timeoutMs", "maxOutputBytes", "terminationGraceMs", "stateDir", "mcpServers", "strictTools"], "request");
   if (typeof raw.prompt !== "string" || !raw.prompt.trim() || raw.prompt.includes("\0")) throw new Error("prompt must be non-empty text without NUL");
   const result: RunRequest = { runId: name(raw.runId, "runId"), workspace: absolute(raw.workspace, "workspace"), prompt: raw.prompt, target: validateTarget(raw.target), timeoutMs: integer(raw.timeoutMs, "timeoutMs", 1, 2_147_483_647) };
   if (raw.maxOutputBytes !== undefined) result.maxOutputBytes = integer(raw.maxOutputBytes, "maxOutputBytes", 1024, 134_217_728);
   if (raw.terminationGraceMs !== undefined) result.terminationGraceMs = integer(raw.terminationGraceMs, "terminationGraceMs", 0, 30_000);
   if (raw.stateDir !== undefined) result.stateDir = absolute(raw.stateDir, "stateDir");
+  if (raw.strictTools !== undefined) {
+    if (raw.strictTools !== true) throw new Error("strictTools must be true when supplied");
+    result.strictTools = true;
+  }
   if (raw.mcpServers !== undefined) {
     if (!Array.isArray(raw.mcpServers) || raw.mcpServers.length > 16) throw new Error("mcpServers must be an array of at most 16 explicit HTTP servers");
     if (raw.mcpServers.length && !["codex", "claude-code", "deepseek-harness", "cursor-agent"].includes(result.target.harness.adapter)) throw new Error("Explicit MCP servers require Codex, Claude Code, DeepSeek Harness or Cursor Agent");

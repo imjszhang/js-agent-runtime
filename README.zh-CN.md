@@ -198,6 +198,14 @@ Cursor 适配器 v6 支持在 `read-only` 和 `workspace-write` 下显式挂载 
 
 Cursor 通过 Node 的 `os.homedir()` 查找 MCP 注册文件，仅设置 `CURSOR_CONFIG_DIR` 不足以隔离。原生登录保留真实 HOME 时，运行时只在任务进程内预加载脚本，让该查询指向临时目录。认证继续使用原 HOME，安装文件与用户配置保持不变。Cursor 仍可能加载账号或团队插件。实测时检查完成的 `tool` 事件及上游返回值，不能只看 CLI 退出码。避免持久化工具返回的临时权限凭据。
 
+### 严格的本机工具会话
+
+请求显式指定 `strictTools: true`。先检查 `strictToolCapabilities(target).supported`，再用同一配置规划并探测程序和原生登录。只接受一个回环地址、明确的工具名单、只读工作区、原生登录和固定模型。CLI 工具名单排除内置工具。当前解析 Cursor Agent 和 Claude Code 订阅版，后者仅做过离线样本验证。其他适配器即使能连接普通 MCP 也会拒绝此模式。CLI 权限不能替代系统隔离。
+
+每段创建一次 `createToolSession(plan, {signal, onReceipt, onTrace})`，把返回的 `event` 和 `signal` 交给 `run`。本机服务完成鉴权后在读请求体前调用 `session.capture()`。校验协议后等待 `session.invoke(ticket, name, args, id, (nativeSession, signal) => handle(...))`，将原返回值的 JSON 作为唯一文本块发送。事件流不能等待应用回调。用 `session.reject()` 拒绝已认证的异常操作。结束时检查 `session.finish(result)`，关闭端点、等待执行中的回调退出，最终调用 `session.close()`。
+
+同步回执钩子分别用于执行前持久化准入、回复前持久化本机结果、原生完成核实后记录关联。前一结果已生成时最多等候一条已声明的下一请求，匹配前不执行。默认从本机结果起等 15 秒，可用 `completionTimeoutMs` 设置 1 至 120000 毫秒。冲突、取消或超时关闭入口。`ToolSessionError` 和诊断只含固定分类、摘要及相对毫秒数。重试提示不能用于认定故障原因或允许重放。原始事件可能包含私人内容，敏感任务不要开启原始日志。
+
 ### Windows
 
 `run()` 和带元数据检查的 `probe()` 也支持原生 Windows。Windows 的控制台子进程没有进程组，因此进程约束弱于 POSIX：

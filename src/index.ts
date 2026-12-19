@@ -7,3 +7,8 @@ export { sha256, stableStringify, hashObject, snapshotDirectory } from "./snapsh
 export { createRedactor } from "./redaction.js";
 export type * from "./types.js";
 export type { ProcessOptions, ProcessResult } from "./process.js";
+export { strictToolCapabilities } from "./tool-policy.js";
+export { createToolSession } from "./tool-session.js";
+export { toolArgumentsHash, ToolSessionError } from "./tool-native.js";
+export type { ToolSessionOptions, ToolReceipt } from "./tool-session.js";
+export type { ToolTrace } from "./tool-native.js";

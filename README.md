@@ -198,6 +198,14 @@ Cursor adapter v6 supports explicit MCP in `read-only` and `workspace-write` mod
 
 Cursor locates MCP registrations via Node's `os.homedir()`, independently of `CURSOR_CONFIG_DIR`. For login runs that keep the real HOME, a task-only Node preload points that lookup at the run directory while preserving HOME for authentication. No installation or user registration is edited. Account/team plugins can still be loaded by Cursor. A successful CLI exit does not prove it used a particular tool. For integration tests, inspect completed `tool` events and check the upstream result. Avoid logging session-specific capabilities returned by tools.
 
+### Strict local tool sessions
+
+Opt in with `strictTools: true` in a request. Check `strictToolCapabilities(target).supported`, then plan and probe with executable and login checks. This contract requires one literal loopback server, an explicit tool list, a read-only workspace, native login and a pinned model. It removes built-in tools from the CLI allowlist. Cursor Agent and Claude Code subscription streams have decoders. Claude Code has offline fixture coverage only. Other adapters reject this mode even if they support regular MCP. CLI permissions are not an OS security boundary.
+
+Call `createToolSession(plan, {signal, onReceipt, onTrace})` once. Pass its `event` callback and `signal` to `run`. Authenticate each incoming HTTP request and capture `session.capture()` at headers. For each validated tool RPC, await `session.invoke(ticket, name, args, id, (nativeSession, signal) => handle(...))` and send exactly the JSON string of that result as one text block. Keep native event processing independent from the application callback. Call `session.reject()` for invalid authenticated operations. Check `session.finish(result)`, close the listener, drain outstanding work and always call `session.close()` in cleanup.
+
+The synchronous receipt hook must persist each admission before execution, each local return before reply, and each verified native link independently. One announced next RPC can wait behind a returned result. It cannot execute until the native completion matches. The default completion deadline is 15 seconds from local return (`completionTimeoutMs`, 1–120000). Conflicts, cancellation or expiry close the gate. `ToolSessionError` and trace points expose bounded categories, digests and relative milliseconds. A retry indication is observational only. Never use diagnostics as permission to replay. The underlying raw event stream can contain private data. Keep logging disabled for sensitive requests.
+
 ### Windows
 
 `run()` and metadata `probe()` also work on native Windows. Windows has no process groups for console children, so containment is weaker than on POSIX:

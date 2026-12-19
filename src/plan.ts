@@ -1,12 +1,13 @@
 import path from "node:path";
 import { tmpdir } from "node:os";
+import { assertToolPolicy } from "./tool-policy.js";
 import { builtInAdapters } from "./adapters.js";
 import { hashObject } from "./snapshot.js";
 import { mcpCredentials } from "./mcp.js";
 import { absolute, envName, keys, name, nativeExecutable, overlaps, record, text, validateRequest } from "./validation.js";
 import type { Adapter, AdapterPlan, ExecutionPlan, RunRequest } from "./types.js";
 
-export const RUNTIME_VERSION = "0.4.2";
+export const RUNTIME_VERSION = "0.5.0";
 const adapters = new Map(builtInAdapters.map(a => [a.id, a]));
 export function registerAdapter(adapter: Adapter): () => void {
   name(adapter.id, "adapter.id"); text(adapter.version, "adapter.version");
@@ -45,6 +46,7 @@ function validateAdapterPlan(p: AdapterPlan, request: RunRequest, state: string)
 export function plan(value: RunRequest): ExecutionPlan {
   const request = validateRequest(value), adapter = getAdapter(request.target.harness.adapter);
   adapter.validate(request.target);
+  if (request.strictTools) assertToolPolicy(request);
   const stateDir = request.stateDir ?? path.join(tmpdir(), "js-agent-runtime", `${request.runId}-${hashObject(request.workspace).slice(0, 12)}`);
   if (overlaps(stateDir, request.workspace)) throw new Error("stateDir must not overlap workspace");
   const planned = { ...adapter.plan(request, { stateDir }), ...(request.mcpServers?.length ? { mcpCredentials: mcpCredentials(request) } : {}) };

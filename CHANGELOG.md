@@ -5,6 +5,10 @@ during 0.x development, breaking changes increment the minor version.
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-19
+
+- Add opt-in strict loopback tool sessions with native identity checks, ordered admission and return receipts, a single bounded wait, and redacted phase diagnostics. Cursor Agent and Claude Code subscription encodings have portable fixture coverage. Existing MCP callers retain their original permissions.
+
 ## [0.4.2] - 2026-12-16
 
 - Support Cursor CLI `2026.12.15-99da7c2` additively with Cursor adapter version 7 (recreate older plans), retaining all prior reviewed builds (`2026.07.23-e383d2b`, `2026.10.22-27dcf5f`, `2026.12.04-3564be9`, `2026.12.14-b001b4d`) and v6 explicit MCP support, plus regression tests for all allowlisted builds, `status --format json` DPoP metadata redaction, `apiKeySource: "file"` fail-closed validation, and `CURSOR_API_KEY_FILE` operational-env/shell protection. The optional `nativeStallTimeoutMs` preload remains pinned to `2026.07.23-e383d2b` and fails closed on newer bundles.

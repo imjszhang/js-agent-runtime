@@ -80,11 +80,11 @@ function claudePlan(request: RunRequest, stateDir: string): AdapterPlan {
   const mcpShell = planMcpShell(request, stateDir, nativeShell.env.CLAUDE_CODE_SHELL);
   const shell = { env: { ...nativeShell.env, ...mcpShell.env }, files: [...nativeShell.files, ...mcpShell.files] };
   Object.assign(env, shell.env);
-  const tools = (request.target.harness.permission !== "read-only" ? "Read,Glob,Grep,Edit,Write,Bash" : "Read,Glob,Grep") + (projectContext ? ",Skill" : "");
+  const tools = request.strictTools ? "" : (request.target.harness.permission !== "read-only" ? "Read,Glob,Grep,Edit,Write,Bash" : "Read,Glob,Grep") + (projectContext ? ",Skill" : "");
   const mcpServers = Object.fromEntries((request.mcpServers ?? []).map((server, index) => [server.name, {
     type: "stdio", command: process.execPath, args: mcpBridgeArgs(server, index), env: { [mcpTokenEnv(index)]: `\${${mcpTokenEnv(index)}}`, NODE_USE_ENV_PROXY: "0" },
   }]));
-  const allowedTools = [tools, ...(request.mcpServers ?? []).flatMap(server => server.enabledTools === undefined
+  const allowedTools = [...(tools ? [tools] : []), ...(request.mcpServers ?? []).flatMap(server => server.enabledTools === undefined
     ? [`mcp__${server.name}__*`] : server.enabledTools.map(tool => `mcp__${server.name}__${tool}`))].join(",");
   const settingsPath = path.join(stateDir, "settings.json");
   const protectedPaths = native ? [authDir, path.join(path.dirname(authDir), ".claude.json"), path.join(homedir(), "Library/Keychains")] : [];
