@@ -219,6 +219,27 @@ const { sessionId, names } = await runToolSession(
 
 需要自定义接入时，可单独用 `openToolEndpoint` 处理传输，也可用 `createToolSession(plan, options)` 对接自有服务。端点仅绑定 IPv4 回环地址，串行处理调用，请求体上限默认 1 MiB。可设置 `maxBodyBytes` 和 `integersOnly`。底层会话要求计划显式声明 `strictTools: true` 和一个本机服务。将 `session.event` 和 `session.signal` 传给 `run`，在请求头鉴权后、读取正文前获取 `session.capture()`，验证协议后调用 `session.invoke(ticket, name, args, rpcId, handle)`，将结果原样序列化为一个文本块。已鉴权的操作违规时调用 `session.reject()`，结束时校验 `session.finish(result)` 并始终关闭两个资源。兼容 v1 精简事件。设置 `requireRunIdentity: true` 可与高层接口一样强制核对运行编号、结果计划摘要和原生结束事件。
 
+#### 可选的原会话结果取回
+
+先检查 `strictToolCapabilities(target).recovery`。在本次工具名单明确提供一个独立的空参数工具，专供取回上次结果。Runtime 拦截该工具，调用不会进入业务 `handle`。
+
+```js
+const read = {
+  name: 'retrieve', description: 'Read the previous result once if delivery was uncertain.',
+  inputSchema: { type: 'object', properties: {}, additionalProperties: false }
+};
+const result = await runToolSession(
+  { runId, workspace, target, prompt, timeoutMs, toolRecovery: { readTool: read.name } },
+  { serverName: 'inventory', tools: [...tools, read], handle, signal, onReceipt, onDelivery }
+);
+```
+
+启用后，整段等待受 `timeoutMs` 限制，不再传 `completionTimeoutMs`。可用同步的 `remainingMs()` 在每次业务返回后提供非负整数毫秒数，按授权有效期和收尾所需时间缩短等待。权限变化时用 `signal` 及时撤销。重放、重连、取回均不会延时。应用仍要在执行前核实权限和现场。
+
+内存仅保留最近一次业务返回的 JSON，下一次业务准入或关闭会话时释放。每个结果只允许用新编号取回一次。普通后继可以排队，确认前不执行。队列已占用时，额外请求会失败。取回须由 Agent 主动发起，无请求时等待仍有上限。不能跨进程取回或自动重做业务动作。
+
+`onDelivery` 与 `onReceipt` 均须同步持久化。前者记录等待起点和截止时间 `waiting`、绑定原调用的取回 `retrieved`、独立核验的完成 `retrieval_confirmed`。其中 `recovered: true` 表示此时原完成仍缺失。之后到达的原完成单独核验为 `late_completion`，不补造 `link`。未确认关闭时记录 `unconfirmed` 及原因。结果中的 `names` 仅统计业务调用，另列 `reads` 和 `recovered`。回执不保存明文结果、原始编号和凭据。连接中断、证据冲突、非法取回及落盘失败均停止会话。
+
 #### 适配器支持范围
 
 `strictToolCapabilities(target)` 只判断静态能力，平台、程序和登录由 `plan`、`probe` 另行检查。CLI 权限不能替代系统隔离。

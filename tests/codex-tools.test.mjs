@@ -73,19 +73,22 @@ test('long tool identifiers round trip through distinct bounded native names', (
 
 // Deterministic replay on all platforms. The transport has the same receipt
 // gate as a real call. The native smoke also exercises stdio and HTTP.
-function harness(options = {}) {
-  const execution = plan(strict);
+function harness(options = {}, recovery = false) {
+  const catalog = recovery ? [...tools, { name: 'retrieve', inputSchema: { type: 'object' } }] : tools;
+  const request = recovery ? { ...strict, toolRecovery: { readTool: 'retrieve' },
+    mcpServers: [{ ...server, enabledTools: catalog.map(t => t.name) }] } : strict;
+  const execution = plan(request);
   const reports = [], writes = [], effects = [], receipts = [];
   const session = createToolSession(execution, { requireRunIdentity: true,
     onReceipt: receipt => receipts.push(receipt), ...options });
-  const app = createCodexApp(strict);
+  const app = createCodexApp(request);
   const event = (type, data) => session.event({ runId: input.runId, type, data });
   event('started', {});
   let ended = false, failed = false;
   app.connect({
     signal: session.signal, end() { ended = true; }, fail() { failed = true; },
     send(p) { writes.push(p); }, report(p) { reports.push(p); event('raw', p); },
-    async catalog() { return tools; },
+    async catalog() { return catalog; },
     async call(id, name, params) {
       const reply = await session.invoke(session.capture(), name, params, id, () => {
         effects.push(name);
@@ -394,4 +397,25 @@ test('the local tool port bypasses environment proxies and refuses redirects', a
     ].join('\n') }, { timeoutMs: 5000 });
   assert.equal(result.exitCode, 0, result.error ?? result.stderr);
   assert.deepEqual(seen, ['local', 'redirect']);
+});
+
+test('App Server requires real content equality before a second call can settle the original', async () => {
+  const log = [];
+  const h = harness({ onDelivery: r => log.push(r) }, true);
+  await h.ready();
+  h.announce();
+  h.call();
+  await flush();
+  const read = { ...item, id: 'read-back', tool: 'js_counter__retrieve', arguments: {} };
+  h.announce(read);
+  h.call({ ...invocation, callId: read.id, tool: read.tool, arguments: {} }, 3);
+  await flush();
+  const text = JSON.stringify(output);
+  assert.equal(h.writes.at(-1).result.contentItems[0].text, text);
+  h.done({ ...completed(text), id: read.id, tool: read.tool, arguments: {} });
+  h.terminal();
+  assert.equal(h.finish().recovered, 1);
+  assert.deepEqual(h.effects, ['read']);
+  assert.equal(log.at(-1).phase, 'retrieval_confirmed');
+  assert.deepEqual(h.receipts.map(r => r.phase), ['admitted', 'returned']);
 });

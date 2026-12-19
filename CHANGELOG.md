@@ -5,6 +5,9 @@ during 0.x development, breaking changes increment the minor version.
 
 ## [Unreleased]
 
+- Add opt-in session-bounded tool delivery for strict Cursor, Claude Code and Codex runs. A dedicated zero-argument tool can read the last frozen result once. Its native completion has separate evidence and never replays an application callback.
+- Recognize structured reconnect and retry notifications in stream-json diagnostics. These events cannot release a pending call or extend its deadline.
+
 ## [0.6.0] - 2026-12-19
 
 - Antigravity adapter v2 selects native ACP for explicit MCP with a cached Google login on POSIX. Recreate older plans. Requests with empty or omitted lists keep print mode, including Gemini API key support.

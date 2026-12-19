@@ -8,11 +8,11 @@ const details = new Set([
   "arguments_missing", "arguments_type", "id_missing", "id_conflict",
   "session_mismatch", "phase_unknown", "completion_orphan", "completion_order", "return_mismatch",
   "argument_mismatch", "admission_order", "unpaired", "call_mismatch", "duplicate_conflict",
-  "parse_failure", "provider_error", "completion_timeout", "early_rpc", "overlap_limit",
+  "parse_failure", "provider_error", "completion_timeout", "early_rpc", "overlap_limit", "completion_unconfirmed", "invalid_result_read",
 ]);
 const phases = new Set([
   "runtime_started", "initialized", "discovery", "started", "rpc", "queued", "admitted", "returned",
-  "completed", "replay", "rpc_blocked", "expired", "retry", "terminal", "cancelled", "timed_out", "failed", "parse_failure",
+  "retrieved", "retrieval_confirmed", "late_completion", "unconfirmed", "completed", "replay", "rpc_blocked", "expired", "retry", "terminal", "cancelled", "timed_out", "failed", "parse_failure",
 ]);
 
 export function validToolDetail(value: unknown): value is string {

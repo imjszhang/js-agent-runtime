@@ -14,6 +14,10 @@
     "terminationGraceMs": {"type": "integer", "minimum": 0, "maximum": 30000},
     "stateDir": {"$ref": "#/$defs/absolutePath"},
     "strictTools": {"const": true},
+    "toolRecovery": {
+      "type": "object", "additionalProperties": false, "required": ["readTool"],
+      "properties": {"readTool": {"type": "string", "pattern": "^[A-Za-z0-9_-]{1,64}$"}}
+    },
     "mcpServers": {"type": "array", "maxItems": 16, "items": {"$ref": "#/$defs/mcpServer"}},
     "stdioMcpServers": {"type": "array", "maxItems": 16, "items": {"$ref": "#/$defs/stdioMcpServer"}},
     "target": {
@@ -138,6 +142,9 @@
       "properties": {"adapter": {"enum": ["codex", "claude-code", "deepseek-harness", "cursor-agent", "antigravity"]}},
       "not": {"required": ["adapter", "permission"], "properties": {"adapter": {"const": "cursor-agent"}, "permission": {"const": "bypass"}}}
     }}}}}
+  }, {
+    "if": {"required": ["toolRecovery"]},
+    "then": {"required": ["strictTools", "mcpServers"]}
   }, {
     "if": {"required": ["stdioMcpServers"], "properties": {"stdioMcpServers": {"minItems": 1}}},
     "then": {"properties": {"target": {"properties": {"harness": {"properties": {"adapter": {"const": "antigravity"}}}}}}}

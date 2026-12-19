@@ -4,7 +4,7 @@ import { ensure, nonempty, row, toolArgumentsHash, ToolSessionError, type Row } 
 import type { InteractiveParser, ToolPort } from "./tool-stdio.js";
 import type { ParsedOutput, RunRequest } from "./types.js";
 
-type Call = { tool: string; argsHash: string; requested: boolean; outputHash?: string; completed?: boolean };
+type Call = { tool: string; argsHash: string; requested: boolean; outputHash?: string; completed?: boolean; reads?: Call; readIssued?: boolean };
 const passive = new Set(["warning", "configWarning", "account/rateLimits/updated",
   "item/agentMessage/delta", "item/reasoning/summaryTextDelta", "item/reasoning/textDelta",
   "item/reasoning/summaryPartAdded", "thread/name/updated", "model/verification", "turn/moderationMetadata",
@@ -48,6 +48,7 @@ export function createCodexApp(request: RunRequest): InteractiveParser {
   let expecting: string | undefined, threadId: string | undefined, turnId: string | undefined;
   let threadStarted = false, turnStarted = false;
   const awaitingIdentity: Row[] = [];
+  let latest: Call | undefined;
   const calls = new Map<string, Call>(), active = new Set<Call>(), rpcIds = new Set<number>();
 
   function fail(error: unknown) {
@@ -117,14 +118,21 @@ export function createCodexApp(request: RunRequest): InteractiveParser {
     const { id, tool, arguments: args } = value;
     ensure(nonempty(id), "id_missing", "missing_tool_identity");
     ensure(nonempty(tool) && row(args), "arguments_type", "agent_tool_shape");
-    toolName(request, tool);
+    const name = toolName(request, tool);
     const argsHash = toolArgumentsHash(args), call = calls.get(id);
     if (call) ensure(call.tool === tool && call.argsHash === argsHash, "duplicate_conflict", "conflicting_agent_replay");
     if (method === "item/started") {
       ensure(value.status === "inProgress" && value.success === null && value.contentItems === null, "completion_order");
       if (!call) {
-        ensure(active.size <= 1 && [...active].every(c => c.outputHash), "admission_order");
-        const entry = { tool, argsHash, requested: false };
+        const outstanding = [...active];
+        ensure((active.size <= 1 || (active.size === 2 && outstanding[1]?.reads === outstanding[0])) &&
+          outstanding.every(c => c.outputHash), "admission_order");
+        const entry: Call = { tool, argsHash, requested: false };
+        if (name === request.toolRecovery?.readTool) {
+          ensure(latest?.outputHash && !latest.readIssued && !Object.keys(args).length, "invalid_result_read");
+          latest.readIssued = true;
+          entry.reads = latest;
+        } else latest = entry;
         active.add(entry);
         calls.set(id, entry);
       }
@@ -136,6 +144,12 @@ export function createCodexApp(request: RunRequest): InteractiveParser {
       content.length === 1 && content[0]?.type === "inputText" && typeof content[0].text === "string", "return_mismatch");
     const outputHash = sha256(content[0].text);
     ensure(call.outputHash === outputHash, "return_mismatch");
+    if (call.reads) {
+      // A read has its own native completion. The original stays in calls
+      // for exact checks on any later duplicate or conflicting notification.
+      ensure(call.reads.outputHash === outputHash, "return_mismatch");
+      active.delete(call.reads);
+    }
     call.completed = true;
     active.delete(call);
     port.report({ type: method, threadId, turnId, callId: id, tool, argsHash, outputHash, status: value.status });
@@ -156,6 +170,7 @@ export function createCodexApp(request: RunRequest): InteractiveParser {
     void port.call("rpc-" + id, name, args).then(text => {
       if (result.failed || port.signal.aborted) return;
       call.outputHash = sha256(text);
+      if (call.reads) ensure(call.outputHash === call.reads.outputHash, "return_mismatch");
       port.send({ id, result: { success: true, contentItems: [{ type: "inputText", text }] } });
     }).catch(fail);
   }

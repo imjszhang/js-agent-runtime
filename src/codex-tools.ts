@@ -54,7 +54,7 @@ const failures = new Set(["agent_model_mismatch", "invalid_agent_session", "agen
 /** Only the host's projection of checked App Server events reaches observers.
  * Never accept exec item events, account data or free-form CLI error messages. */
 export const codexStrictTools: StrictToolAdapter = {
-  contract: 1, command: "codex", nativeAuth: "chatgpt",
+  contract: 1, recovery: true, command: "codex", nativeAuth: "chatgpt",
   isPinnedModel: model => !/(?:^|[-.])(?:latest|auto|default|configured)$/iu.test(model),
   decode(request, event, session) {
     if (event.type !== "raw") {

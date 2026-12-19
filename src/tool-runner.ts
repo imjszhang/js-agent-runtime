@@ -25,7 +25,7 @@ export type ToolRunOptions = Omit<ToolSessionOptions, "requireRunIdentity"> &
  */
 export async function runToolSession(input: ToolRunRequest, options: ToolRunOptions, execute = run) {
   const { signal, serverName, serverInfoName = serverName, maxBodyBytes, integersOnly, handle,
-    completionTimeoutMs, onReceipt, onExpired, onTrace, onStart } = options;
+    completionTimeoutMs, onReceipt, onExpired, onDelivery, remainingMs, onTrace, onStart } = options;
   signal?.throwIfAborted();
   if ("mcpServers" in input || "stdioMcpServers" in input || "strictTools" in input || typeof handle !== "function")
     throw new TypeError("Provide one local tool catalog and handler");
@@ -47,7 +47,7 @@ export async function runToolSession(input: ToolRunRequest, options: ToolRunOpti
     if (execution.credential || execution.mcpCredentials?.length !== 1 || execution.mcpCredentials[0]?.ref !== ref)
       throw new Error("Unexpected tool session credentials");
     session = createToolSession(execution, {
-      signal, completionTimeoutMs, onReceipt, onExpired, onTrace, requireRunIdentity: true,
+      signal, completionTimeoutMs, onReceipt, onExpired, onDelivery, remainingMs, onTrace, requireRunIdentity: true,
     });
     session.signal.addEventListener("abort", endpoint.close, { once: true });
     onStart?.();

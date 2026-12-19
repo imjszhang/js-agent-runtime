@@ -15,9 +15,19 @@ export type ToolReceipt =
 export type ToolExpiryReceipt = {
   phase: "expired"; nativeIdHash: string; traceN: number; ms: number; returnedMs: number;
 };
+type Window = { nativeIdHash: string; returnedMs: number; deadlineMs: number; boundary: "run" | "host" };
+type Read = Admission & { originalIdHash: string; outputHash: string };
+/** A read never creates a link for an absent original completion. */
+export type ToolDeliveryReceipt =
+  | (Window & { phase: "waiting" })
+  | (Window & { phase: "unconfirmed"; ms: number; traceN: number; reason: "deadline" | "closed" })
+  | (Read & { phase: "retrieved" })
+  | (Read & { phase: "retrieval_confirmed"; recovered: boolean })
+  | (Admission & { phase: "late_completion"; outputHash: string });
 type Call = {
   name: string; key: string; argsHash: string; reserved?: boolean;
   admission?: Admission; outputHash?: string; completed?: boolean; returnedMs?: number;
+  reads?: Call; readIssued?: boolean; recovered?: boolean;
 };
 type Event = Pick<RuntimeEvent, "type" | "data"> & Partial<Pick<RuntimeEvent, "runId">>;
 type Result = Pick<RunResult, "status" | "exitCode" | "sessionId"> & Partial<Pick<RunResult, "runId" | "planHash">>;
@@ -25,6 +35,10 @@ export type ToolSessionOptions = {
   signal?: AbortSignal;
   /** Deadline from the local result. Later announcements do not reset it. */
   completionTimeoutMs?: number;
+  /** Synchronously commit delivery evidence. Required for a toolRecovery plan. */
+  onDelivery?: (receipt: ToolDeliveryReceipt) => void;
+  /** Remaining host authority in milliseconds, sampled after each business result. */
+  remainingMs?: () => number;
   /** Synchronous persistence barrier. Throw to veto further work. */
   onReceipt?: (receipt: ToolReceipt) => void;
   /** Same synchronous barrier as onReceipt, including when tracing is disabled. */
@@ -46,6 +60,14 @@ export function createToolSession(input: ExecutionPlan, options: ToolSessionOpti
   const adapter = request.target.harness.adapter;
   const protocol = getMcpAdapter(adapter)?.strict;
   const allowed = new Set(request.mcpServers![0]!.enabledTools!);
+  const readTool = request.toolRecovery?.readTool;
+  const fullIdentity = !!readTool || options.requireRunIdentity;
+  const { onDelivery, remainingMs } = options;
+  if (readTool && (typeof onDelivery !== "function" || options.completionTimeoutMs !== undefined ||
+      (remainingMs !== undefined && typeof remainingMs !== "function")))
+    throw new TypeError("Session recovery requires a delivery sink and no per-call timeout");
+  if (!readTool && (onDelivery !== undefined || remainingMs !== undefined))
+    throw new TypeError("Expected a recovery plan");
   const limit = options.completionTimeoutMs ?? 15_000;
   if (!Number.isSafeInteger(limit) || limit < 1 || limit > 120_000) throw new RangeError("Invalid tool completion deadline");
   const controller = new AbortController();
@@ -55,6 +77,12 @@ export function createToolSession(input: ExecutionPlan, options: ToolSessionOpti
   let seq = 0, session: string | undefined, pending: Call | undefined, next: Call | undefined;
   let wake: (() => void) | undefined, timer: NodeJS.Timeout | undefined, deadline: number | undefined;
   let terminal = false, expired = false, closed = false, fault: unknown;
+  // Only the most recent application result is retained. The serialized value
+  // never enters receipts or diagnostics, and is discarded on close/admission.
+  let snapshot: { call: Call; text: string } | undefined;
+  let window: Window | undefined;
+  let reads = 0, recovered = 0;
+  const end = start + request.timeoutMs;
   const key = () => pending?.key ?? (session ? sha256(session) : digest(null));
   function note(phase: string, id = key(), now = performance.now()) {
     const point = { n: ++seq, phase, key: id, ms: Math.floor(now - start) };
@@ -64,9 +92,21 @@ export function createToolSession(input: ExecutionPlan, options: ToolSessionOpti
   }
   function disarm() { clearTimeout(timer); deadline = undefined; }
   function release() { const resolve = wake; wake = undefined; resolve?.(); }
+  function delivery(receipt: ToolDeliveryReceipt) {
+    barrier(onDelivery!({ ...receipt }));
+  }
+  function unresolved(reason: "deadline" | "closed", now = performance.now()) {
+    if (!window) return;
+    const current = window;
+    window = undefined;
+    delivery({ ...current, phase: "unconfirmed", ms: Math.floor(now - start), traceN: seq + 1, reason });
+    note("unconfirmed", current.nativeIdHash, now);
+  }
   function close() {
     if (closed) return;
     closed = true;
+    try { unresolved("closed"); } catch (e) { fault ??= e; }
+    snapshot = undefined;
     disarm();
     options.signal?.removeEventListener("abort", cancel);
     release();
@@ -74,6 +114,7 @@ export function createToolSession(input: ExecutionPlan, options: ToolSessionOpti
   }
   function fail(error: unknown, phase = "other") {
     if (closed) return;
+    try { unresolved("closed"); } catch (e) { error = e; }
     fault = error;
     if (error instanceof ToolSessionError) {
       error.diagnostic = {
@@ -90,7 +131,13 @@ export function createToolSession(input: ExecutionPlan, options: ToolSessionOpti
   function check() {
     if (closed) throw fault ?? new ToolSessionError("agent_cancelled");
     const now = performance.now();
-    if (deadline !== undefined && now >= deadline) {
+    if (readTool && now >= (deadline ?? end)) {
+      expired = true;
+      if (!window) throw new ToolSessionError("agent_timeout");
+      unresolved("deadline", now);
+      throw new ToolSessionError("unverified_agent_tools", "completion_unconfirmed");
+    }
+    if (!readTool && deadline !== undefined && now >= deadline) {
       expired = true;
       disarm();
       ensure(pending?.returnedMs !== undefined, "completion_order");
@@ -107,8 +154,23 @@ export function createToolSession(input: ExecutionPlan, options: ToolSessionOpti
   function alarm() {
     try {
       check();
-      if (deadline !== undefined) timer = setTimeout(alarm, Math.max(1, Math.ceil(deadline - performance.now())));
+      const until = deadline ?? (readTool ? end : undefined);
+      if (until !== undefined) timer = setTimeout(alarm, Math.max(1, Math.ceil(until - performance.now())));
     } catch (e) { fail(e); }
+  }
+  function arm(call: Call, now: number, fresh: boolean) {
+    if (fresh) {
+      const available = remainingMs ? remainingMs() : request.timeoutMs;
+      ensure(Number.isSafeInteger(available) && available >= 0, "none", "agent_receipt_failed");
+      deadline = Math.min(end, now + available);
+    }
+    // A read, replay or reconnect may never extend the original authority.
+    window = { nativeIdHash: call.key, returnedMs: call.returnedMs!, deadlineMs: Math.floor(deadline! - start),
+      boundary: deadline! < end ? "host" : "run" };
+    delivery({ phase: "waiting", ...window });
+    if (closed) return;
+    clearTimeout(timer);
+    alarm();
   }
   function persist(receipt: ToolReceipt) {
     barrier(options.onReceipt?.({ ...receipt }));
@@ -130,10 +192,18 @@ export function createToolSession(input: ExecutionPlan, options: ToolSessionOpti
     }
     if (call.phase === "started") {
       if (known) { note("replay", id); return; }
-      const announced = { key: id, name: call.name, argsHash: call.argsHash };
+      const announced: Call = { key: id, name: call.name, argsHash: call.argsHash };
       ensure(!pending || pending.outputHash, "admission_order");
       ensure(!next, "overlap_limit");
-      if (pending) next = announced;
+      if (call.name === readTool) {
+        // No business successor may be displaced. A read has its own native
+        // identity, exact empty input and one chance to confirm the snapshot.
+        ensure(snapshot && !snapshot.call.readIssued && (!pending || pending === snapshot.call) &&
+          call.argsHash === toolArgumentsHash({}), "invalid_result_read");
+        announced.reads = snapshot.call;
+        snapshot.call.readIssued = true;
+        pending = announced;
+      } else if (pending) next = announced;
       else pending = announced;
       calls.set(id, announced);
       note("started", id);
@@ -145,13 +215,42 @@ export function createToolSession(input: ExecutionPlan, options: ToolSessionOpti
       note("replay", id);
       return;
     }
-    ensure(known === pending && known.admission && known.outputHash, "completion_order");
+    ensure((known === pending || pending?.reads === known || known.recovered) &&
+      known.admission && known.outputHash, "completion_order");
     ensure(call.outputHash === known.outputHash, "return_mismatch");
-    persist({ ...known.admission, phase: "link", outputHash: known.outputHash });
-    known.completed = true;
-    names.push(known.name);
-    disarm();
-    note("completed", id);
+    if (known.recovered) {
+      delivery({ ...known.admission, phase: "late_completion", outputHash: known.outputHash });
+      known.completed = true;
+      note("late_completion", id);
+      return;
+    }
+    if (known.reads) {
+      const original = known.reads;
+      ensure(original.outputHash === known.outputHash, "return_mismatch");
+      delivery({ ...known.admission, phase: "retrieval_confirmed", originalIdHash: original.key,
+        outputHash: known.outputHash, recovered: !original.completed });
+      if (!original.completed) {
+        original.recovered = true;
+        names.push(original.name);
+        recovered++;
+      }
+      reads++;
+      known.completed = true;
+      note("retrieval_confirmed", id);
+    } else {
+      persist({ ...known.admission, phase: "link", outputHash: known.outputHash });
+      known.completed = true;
+      names.push(known.name);
+      note("completed", id);
+      if (pending?.reads === known) {
+        // The original arrived while the independent read was in flight.
+        // The read still needs its own completion, within the same window.
+        if (!pending.outputHash) window = undefined;
+        return;
+      }
+    }
+    window = undefined;
+    if (!readTool) disarm();
     pending = next;
     next = undefined;
     release();
@@ -161,7 +260,7 @@ export function createToolSession(input: ExecutionPlan, options: ToolSessionOpti
     let phase = "other";
     try {
       check();
-      if (options.requireRunIdentity || "runId" in event)
+      if (fullIdentity || "runId" in event)
         ensure(event.runId === runId, "session_mismatch", "invalid_agent_session");
       if (event.type === "started") note("runtime_started");
       if (event.type === "timed_out" || event.type === "cancelled" || event.type === "failed") {
@@ -224,40 +323,65 @@ export function createToolSession(input: ExecutionPlan, options: ToolSessionOpti
       ensure(call === pending && !call.admission && !terminal, "admission_order");
       ensure(toolArgumentsHash(args) === call.argsHash, "argument_mismatch");
       const admission = { name, nativeIdHash: call.key, rpcIdHash, argsHash: call.argsHash, sessionHash: sha256(session) };
+      if (call.reads) {
+        ensure(snapshot && call.reads === snapshot.call && call.reads.outputHash &&
+          call.argsHash === toolArgumentsHash({}) && deadline !== undefined, "invalid_result_read");
+        const { text } = snapshot;
+        delivery({ ...admission, phase: "retrieved", originalIdHash: call.reads.key, outputHash: call.reads.outputHash });
+        call.admission = admission;
+        call.outputHash = call.reads.outputHash;
+        const now = performance.now();
+        call.returnedMs = Math.floor(now - start);
+        note("retrieved", call.key, now);
+        arm(call, now, false);
+        check();
+        return JSON.parse(text) as T;
+      }
+      snapshot = undefined;
       persist({ ...admission, phase: "admitted" });
       call.admission = admission;
       note("admitted");
       check();
+      if (readTool) { disarm(); alarm(); check(); }
       const output = await handle(session, signal);
       ensure(pending === call && !call.outputHash, "completion_order");
       const returnedAt = performance.now();
-      const outputHash = digest(output);
+      const text = JSON.stringify(output);
+      const outputHash = sha256(text);
+      // The endpoint serializes JSON again. Reject an unstable representation
+      // (for example a custom raw JSON value) before exposing any snapshot.
+      if (readTool) ensure(JSON.stringify(JSON.parse(text)) === text, "return_mismatch");
+      if (readTool && !closed) snapshot = { call, text };
       persist({ ...admission, phase: "returned", outputHash });
       call.outputHash = outputHash;
       call.returnedMs = Math.floor(returnedAt - start);
-      deadline = returnedAt + limit;
       note("returned", call.key, returnedAt);
+      if (readTool) {
+        check();
+        arm(call, returnedAt, true);
+      } else deadline = returnedAt + limit;
       check();
-      alarm();
-      return output;
+      if (!readTool) alarm();
+      return readTool ? JSON.parse(text) as T : output;
     } catch (e) { fail(e); throw fault ?? e; }
   }
   function finish(result: Result) {
     try {
       check();
-      if (options.requireRunIdentity || "runId" in result)
+      if (fullIdentity || "runId" in result)
         ensure(result.runId === runId, "session_mismatch", "invalid_agent_session");
-      if (options.requireRunIdentity || "planHash" in result)
+      if (fullIdentity || "planHash" in result)
         ensure(result.planHash === planHash, "session_mismatch", "invalid_agent_session");
       ensure(result.status === "completed" && result.exitCode === 0, "none",
         result.status === "timed_out" ? "agent_timeout" : "agent_failed");
-      ensure(!options.requireRunIdentity || terminal, "unpaired");
-      ensure(session && session === result.sessionId && !pending && names.length && names.length === calls.size, "unpaired");
-      return { sessionId: session, names: [...names] };
+      ensure(!fullIdentity || terminal, "unpaired");
+      ensure(session && session === result.sessionId && !pending && names.length && names.length + reads === calls.size, "unpaired");
+      return { sessionId: session, names: [...names], ...(readTool && { reads, recovered }) };
     } catch (e) { fail(e); throw fault ?? e; }
     finally { close(); }
   }
   if (options.signal?.aborted) cancel();
   else options.signal?.addEventListener("abort", cancel, { once: true });
+  if (readTool && !closed) alarm();
   return { signal, event, capture, invoke, reject, finish, close, get error() { return fault; } };
 }

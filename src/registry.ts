@@ -13,13 +13,13 @@ function reviewedMcp(value: McpAdapter): McpAdapter {
   if (validate !== undefined && typeof validate !== "function") throw new Error("Invalid MCP validator");
   const mcp: McpAdapter = { validate: validate?.bind(value) };
   if (strict !== undefined) {
-    const { contract, command, nativeAuth, decode, isPinnedModel, acceptsServer } = strict ?? {};
-    if (contract !== 1 || typeof decode !== "function" ||
+    const { contract, command, nativeAuth, decode, isPinnedModel, acceptsServer, recovery } = strict ?? {};
+    if (contract !== 1 || (recovery !== undefined && recovery !== true) || typeof decode !== "function" ||
         (isPinnedModel !== undefined && typeof isPinnedModel !== "function") ||
         (acceptsServer !== undefined && typeof acceptsServer !== "function"))
       throw new Error("Invalid strict tool adapter");
     mcp.strict = Object.freeze({
-      contract, command: text(command, "adapter.mcp.strict.command"),
+      contract, recovery, command: text(command, "adapter.mcp.strict.command"),
       nativeAuth: text(nativeAuth, "adapter.mcp.strict.nativeAuth"),
       decode: decode.bind(strict), isPinnedModel: isPinnedModel?.bind(strict), acceptsServer: acceptsServer?.bind(strict),
     });

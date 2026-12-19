@@ -11,7 +11,7 @@ export type { ProcessOptions, ProcessResult } from "./process.js";
 export { strictToolCapabilities } from "./tool-policy.js";
 export { createToolSession } from "./tool-session.js";
 export { toolArgumentsHash, ToolSessionError } from "./tool-native.js";
-export type { ToolSessionOptions, ToolReceipt, ToolExpiryReceipt } from "./tool-session.js";
+export type { ToolSessionOptions, ToolReceipt, ToolExpiryReceipt, ToolDeliveryReceipt } from "./tool-session.js";
 export type { ToolTrace } from "./tool-native.js";
 export { validToolDetail, validToolTrace } from "./tool-diagnostics.js";
 export { openToolEndpoint } from "./tool-endpoint.js";

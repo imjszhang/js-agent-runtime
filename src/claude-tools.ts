@@ -4,7 +4,7 @@ import { ensure, field, nonempty, row, toolArgumentsHash, ToolSessionError, type
 import type { NativeToolCall, StrictToolAdapter } from "./types.js";
 
 export const claudeStrictTools: StrictToolAdapter = {
-  contract: 1, command: "claude", nativeAuth: "claude-subscription",
+  contract: 1, recovery: true, command: "claude", nativeAuth: "claude-subscription",
   acceptsServer: name => !name.includes("__"),
   // Derived tool events omit the envelope and return. Parse only the raw messages.
   decode: (request, event, session) => decodeStreamJson(request, event, session, { message: claudeCalls }),

@@ -38,7 +38,9 @@ export function decodeStreamJson(
     ensure(session && e.session_id === session, "session_mismatch", "invalid_agent_session");
     return [{ phase: "terminal" }];
   }
-  if (["reconnect", "retry", "retrying"].includes(String(e.subtype ?? e.type))) return [{ phase: "retry" }];
+  if (["reconnect", "retry", "retrying"].includes(String(e.subtype ?? e.type)) ||
+      (e.type === "connection" && ["reconnecting", "reconnected"].includes(String(e.subtype))) ||
+      (e.type === "retry" && ["starting", "resuming"].includes(String(e.subtype)))) return [{ phase: "retry" }];
   const calls = profile.message?.(e, server, model) ?? [];
   if (calls.length) ensure(session && e.session_id === session, "session_mismatch", "invalid_agent_session");
   return calls;

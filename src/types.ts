@@ -40,6 +40,8 @@ export type RunRequest = {
   stdioMcpServers?: StdioMcpServer[];
   /** Require one loopback server, an explicit tool list and no built-in tools. */
   strictTools?: true;
+  /** Reserve a zero-argument, session-local read of the last frozen tool result. */
+  toolRecovery?: { readTool: string };
 };
 export type PlannedFile = { path: string; content: string; mode?: 0o600 | 0o700; encoding?: "utf8" | "latin1" };
 export type ProcessPlan = { executable: string; args: string[]; cwd: string; stdin: string; env: Record<string, string> };
@@ -76,6 +78,8 @@ export type ToolObservation = NativeToolCall | { phase: "init"; session: string 
 
 export type StrictToolAdapter = {
   contract: 1;
+  /** Can verify a second, independent native completion for a result read. */
+  recovery?: true;
   command: string;
   nativeAuth: string;
   isPinnedModel?(model: string): boolean;
