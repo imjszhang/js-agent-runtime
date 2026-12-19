@@ -1,6 +1,6 @@
 {
   "name": "js-agent-runtime",
-  "version": "0.5.1",
+  "version": "0.6.0",
   "description": "Small, provider-aware runtime for local agent CLIs.",
   "type": "module",
   "engines": {

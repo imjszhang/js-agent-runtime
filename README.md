@@ -173,7 +173,7 @@ Timeout/abort terminates the POSIX process group, allows a short grace period, t
 
 ### Explicit MCP servers
 
-Codex, Claude Code, DeepSeek Harness and Cursor Agent accept an optional per-run HTTP MCP allowlist. Other adapters reject a nonempty list. Omit it or pass `[]` to retain the existing isolation; the runtime never imports global or workspace MCP registration files.
+Codex, Claude Code, DeepSeek Harness, Cursor Agent and [Antigravity ACP](#explicit-tools-over-acp) accept an optional per-run HTTP MCP allowlist. Other adapters reject a nonempty list. Omit it or pass `[]` to retain the existing isolation; the runtime never imports global or workspace MCP registration files.
 
 ```js
 const execution = plan({
@@ -188,7 +188,7 @@ const execution = plan({
 const result = await run(execution, { resolveCredential: ref => credentials[ref] });
 ```
 
-`bearerTokenRef` uses the same caller-owned resolver as the model credential. `plan()` and `probe()` never resolve it or contact MCP servers. Plans contain `mcpCredentials: [{ref, envVar}]`; tokens are resolved only during `run()`, added to redaction, and provided as `JS_AGENT_RUNTIME_MCP_TOKEN_<index>` in the native CLI environment. No token value is placed in argv or generated configuration files. The caller must keep its credential source outside model-readable files. Explicit MCP endpoint hosts are added to both `NO_PROXY` and `no_proxy` for this child process, preserving existing exclusions and leaving global settings unchanged.
+`bearerTokenRef` uses the same caller-owned resolver as the model credential. `plan()` and `probe()` never resolve it or contact MCP servers. Plans contain `mcpCredentials: [{ref, envVar}]`; tokens are resolved only during `run()`, added to redaction, and normally provided as `JS_AGENT_RUNTIME_MCP_TOKEN_<index>` in the native CLI environment. Antigravity ACP and interactive Codex strict runs keep those tokens in the host. No token value is placed in argv or generated configuration files. The caller must keep its credential source outside model-readable files. Explicit MCP endpoint hosts are added to both `NO_PROXY` and `no_proxy` for this child process, preserving existing exclusions and leaving global settings unchanged.
 
 `enabledTools` is an exact list of raw upstream tool names; omitted means all tools on that explicit server, and `[]` means none. Filesystem permissions do not infer MCP permissions: a read-only application must supply its own read-only tool list. URLs cannot contain user information, query parameters or fragments. Codex uses its native Streamable HTTP transport and `enabled_tools`. Claude, DSH and Cursor launch the packaged stdio MCP policy bridge through their native MCP clients; the bridge filters discovery and independently denies forbidden or unknown calls before forwarding to the single configured HTTP URL. It supports tool discovery/calls, JSON/SSE responses, session cleanup and cancellation, but not resources, prompts or server-initiated client requests. Native tool names may normalize punctuation in the server name.
 
@@ -229,7 +229,8 @@ For a custom integration use `openToolEndpoint` for transport alone or `createTo
 | Claude Code | Yes | Subscription login. Offline fixtures only. Default login isolation requires macOS. Linux needs a separate `claudeConfigDir`. Windows MCP is unavailable. |
 | Codex | Yes | ChatGPT login and a fixed model. Strict v1 requires the isolated App Server protocol in CLI `0.179.0-alpha.5.1`. Native CLI tested offline on macOS with simulated login and model service. |
 | DeepSeek Harness | Yes | Disabled. The headless API-key route cannot verify native login. Default tools and truncated events also prevent strict admission. |
-| OpenCode V2, Antigravity CLI, Pi | No | No explicit MCP route in this runtime. |
+| Antigravity CLI | Yes | ACP with Google login on POSIX. No strict v1 contract. |
+| OpenCode V2, Pi | No | No explicit MCP route in this runtime. |
 
 A trusted extension must declare `adapter.mcp` and the host must explicitly grant `registerAdapter(adapter, { trustedMcp: true })`. Strict mode additionally requires `mcp.strict` with contract 1, a native login profile, a validated command and a decoder. Verify workspace, model, session, tool origin, arguments and exact return text, restrict built-in tools and test conflicts before granting access. The packaged JSON schema describes built-ins. Registration runs trusted code in-process.
 
@@ -349,11 +350,43 @@ The Windows shim source is `src/cursor-shell-win.cs`; rebuild its embedded execu
 
 Use `adapter: 'antigravity'` with an installed `agy` executable and either `{auth: 'agy-login', model, reasoningEffort?}` or `{auth: 'gemini-api-key', model, apiKeyEnv?, baseURL?, reasoningEffort?}`. See the [API example](examples/antigravity-api.json) and the [Google login example](examples/antigravity-login.json). These are dedicated backends. `gemini-api-key` is not a Responses, Messages or Chat Completions protocol: the session settings set `modelProvider` to `gemini`, and the key is injected as `GEMINI_API_KEY` only when execution starts. `baseURL`, when set, becomes `GOOGLE_GEMINI_BASE_URL`. `agy-login` reuses a Google login cached by an interactive `agy` session. The CLI has no credential-free login status command, so `probe({checkLogin:true})` skips that check. A missing login fails during `run()`.
 
-The process is `agy --output-format stream-json --disable-slash-commands`, plus `--model`, an optional `--effort`, and `--settings` pointing at a temporary file. Print mode reads the prompt from the argument immediately after `--print`, so that flag is last. The plan also keeps the same prompt on stdin; current `agy` ignores plain stdin in print mode. Prompts longer than 100,000 bytes are rejected. `--print-timeout` follows `timeoutMs`. `reasoningEffort` must be one of `low`, `medium`, `high`, `xhigh` or `max` and must agree with the selected model slug.
+#### Explicit tools over ACP
+
+With a nonempty `mcpServers` or `stdioMcpServers` list the v2 adapter runs `agy acp`. Recreate plans made with v1. Use POSIX, a trusted CLI, `agy-login`, an exact model ID available to that account and a staged workspace without root `.agents`, `.agent` or `.gemini` entries. Any `reasoningEffort` must match the model suffix. API keys, `bypass`, project context and `strictTools` are unsupported on this route. Both sandboxed permission modes deny native file, shell and web access in the session settings. Grant only the MCP actions appropriate for the task.
+
+HTTP servers use the [existing request format](#explicit-mcp-servers). For a local stdio service, start with the [example request](examples/antigravity-mcp.json). The host binds each name to a trusted executable only at `run()`.
+
+```js
+const execution = plan({
+  ...request,
+  stdioMcpServers: [{ name: 'local_work', enabledTools: ['project', 'view'] }],
+});
+const result = await run(execution, {
+  trustedStdioMcp: {
+    local_work: {
+      command: '/absolute/path/to/python3',
+      args: ['-IB', '/absolute/path/to/trusted-server.py'],
+      enabledTools: ['project', 'view'],
+    },
+  },
+  onEvent(event) {
+    if (event.type === 'tool') console.log(event.data.toolName, event.data.status);
+  },
+});
+```
+
+- Keep both the executable and its arguments in trusted application code. Use absolute paths and omit secrets from arguments. The plan hashes the named grants. It cannot attest to the code behind a binding. Local programs run with host privileges, a private working directory, a minimal environment and no inherited agent credentials. They must enforce their own filesystem, network and argument policies.
+- The requested local tool list must be nonempty and within the host grant. HTTP and stdio can share a session with up to 16 servers total. Server names and visible tool names must be unique across the session because the permission title identifies the tool alone. Include required parameter names in the prompt when the model needs guidance.
+- The runtime links only the native cached login into a temporary home, disables default customizations and extra credits, and opens a private stdio relay for each server. HTTP bearers and local command lines stay in the host. Each call requires an `allow_once` request and an actual matching MCP invocation. Tool results retain native content blocks, including images. Failure, timeout, cancellation and normal termination revoke the relays and stop the local services.
+- Inspect the `tool` events (`server`, `toolName`, `toolCallId`, `status`) and verify the application result. A completed turn requires an activated catalog, completed calls, `end_turn` and a clean process exit. It does not require a particular tool to be called. Raw protocol output is excluded from runtime logs. ACP token usage and cost remain `null`. The selected model ID records the accepted session selection.
+
+#### Print mode
+
+With both MCP lists absent or empty, the process is `agy --output-format stream-json --disable-slash-commands`, plus `--model`, an optional `--effort`, and `--settings` pointing at a temporary file. Print mode reads the prompt from the argument immediately after `--print`, so that flag is last. The plan also keeps the same prompt on stdin; current `agy` ignores plain stdin in print mode. Prompts longer than 100,000 bytes are rejected. `--print-timeout` follows `timeoutMs`. `reasoningEffort` must be one of `low`, `medium`, `high`, `xhigh` or `max` and must agree with the selected model slug.
 
 `read-only` passes `--sandbox --mode plan` and denies writes, commands, web and MCP in the session settings. `workspace-write` passes `--sandbox --mode accept-edits`, allows workspace reads and writes, and denies web, MCP and writes into the temporary state directory. Commands that need to leave the sandbox are not pre-approved. In headless mode an action that still requires approval is soft-denied: the process can exit 0 with `SUCCESS`. `bypass` passes `--dangerously-skip-permissions` and adds no session deny rules. It is not a filesystem boundary. Deny rules already stored under `~/.gemini` can still apply.
 
-Print mode cannot point `~/.gemini` at another directory. User skills, plugins, hooks, MCP servers and conversation data stay in scope. A workspace `.agents/hooks.json` can run even when that folder has never been trusted, and neither `--sandbox` nor a command deny stops those hooks. Nonempty `mcpServers` and `contextMode: 'project'` are rejected. The plan hash does not freeze this user-owned CLI state. Callers need a staged workspace they trust. Both modes keep the real user home so the CLI can find that state and, for Google login, the keychain.
+Print mode cannot point `~/.gemini` at another directory. User skills, plugins, hooks, MCP servers and conversation data stay in scope. A workspace `.agents/hooks.json` can run even when that folder has never been trusted, and neither `--sandbox` nor a command deny stops those hooks. Print mode rejects `contextMode: 'project'`. The plan hash does not freeze this user-owned CLI state. Callers need a staged workspace they trust. Both print authentication modes keep the real user home so the CLI can find that state and, for Google login, the keychain.
 
 Success requires one `init` event, one `result` with `status: "SUCCESS"`, the same conversation ID, a working directory that matches the requested workspace, and exit 0. Events after that result fail the run. Usage copies the reported input, output, thinking and cache-read counters. `cost` stays `null`. `responseModel` is the model on `init` when the CLI sends one. No Antigravity CLI version is pinned. Windows execution and Gemini API-key authentication remain unverified.
 

@@ -1,8 +1,9 @@
 import path from "node:path";
 import { homedir } from "node:os";
 import { createAntigravityParser } from "./antigravity-parser.js";
+import { AntigravityAcp } from "./antigravity-acp.js";
 import { overlaps, validateBackend } from "./validation.js";
-import type { Adapter, AdapterPlan, RunRequest } from "./types.js";
+import type { Adapter, AdapterPlan, RunRequest, Target } from "./types.js";
 
 /** One argv string stays under Linux MAX_ARG_STRLEN (131072). Print mode does not read plain stdin. */
 export const ANTIGRAVITY_PROMPT_MAX_BYTES = 100_000;
@@ -32,10 +33,40 @@ function settings(request: RunRequest, stateDir: string, apiKey: boolean): Recor
   };
 }
 
+function validateAcp(target: Target): void {
+  if (target.backend.auth !== "agy-login" || target.harness.permission === "bypass")
+    throw new Error("Explicit MCP on Antigravity requires agy-login and sandboxed permissions");
+  const { model, reasoningEffort } = target.backend;
+  if (reasoningEffort && (typeof model !== "string" || typeof reasoningEffort !== "string" || !model.endsWith("-" + reasoningEffort)))
+    throw new Error("Antigravity ACP selects effort through the exact model ID");
+}
+
+const useAcp = (r: RunRequest) => !!(r.mcpServers?.length || r.stdioMcpServers?.length);
+
+function planAcp(request: RunRequest, stateDir: string): AdapterPlan {
+  validateAcp(request.target);
+  const home = path.join(stateDir, "home");
+  // No ambient registration, extra credits, blanket approvals or model fallback.
+  const config = {
+    useG1Credits: false, disableSlashCommands: true, allowNonWorkspaceAccess: false,
+    toolPermission: "request-review", enableTerminalSandbox: true,
+    permissions: { allow: [], deny: ["command(*)", "read_file(*)", "write_file(*)", "read_url(*)", "execute_url(*)", "download_url(*)", "search_web(*)"] },
+  };
+  return {
+    files: [{ path: path.join(home, ".gemini", "antigravity-cli", "settings.json"), mode: 0o600, content: JSON.stringify(config) + "\n" }],
+    process: {
+      executable: request.target.harness.executable, cwd: request.workspace, stdin: request.prompt,
+      args: ["acp", "--sandbox", "--include-default-customizations=false", "--disable-telemetry"],
+      env: { HOME: home, USERPROFILE: home, TMPDIR: home + path.sep, NO_COLOR: "1", GIT_CEILING_DIRECTORIES: request.workspace },
+    },
+  };
+}
+
 export function planAntigravity(request: RunRequest, stateDir: string): AdapterPlan {
   const backend = validateBackend(request.target);
   if (backend.auth !== "agy-login" && backend.auth !== "gemini-api-key") throw new Error("Antigravity requires agy-login or gemini-api-key authentication");
   if (overlaps(stateDir, request.workspace)) throw new Error("Antigravity stateDir must not overlap workspace");
+  if (useAcp(request)) return planAcp(request, stateDir);
   if (Buffer.byteLength(request.prompt) > ANTIGRAVITY_PROMPT_MAX_BYTES) throw new Error(`Antigravity print mode takes the prompt as one argument and rejects prompts over ${ANTIGRAVITY_PROMPT_MAX_BYTES} bytes`);
   const apiKey = backend.auth === "gemini-api-key";
   const bypass = request.target.harness.permission === "bypass";
@@ -58,6 +89,9 @@ export function planAntigravity(request: RunRequest, stateDir: string): AdapterP
 }
 
 export const antigravityAdapter: Adapter = {
-  id: "antigravity", version: "1", validate: target => { validateBackend(target); },
-  plan: (request, context) => planAntigravity(request, context.stateDir), createParser: createAntigravityParser, probeArgs: ["--version"],
+  id: "antigravity", version: "2", validate: target => { validateBackend(target); },
+  mcp: { validate: validateAcp },
+  plan: (request, context) => planAntigravity(request, context.stateDir),
+  createParser: request => request && useAcp(request) ? new AntigravityAcp(request) : createAntigravityParser(request),
+  probeArgs: ["--version"],
 };

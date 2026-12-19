@@ -1,0 +1,21 @@
+{
+  "runId": "example-antigravity-acp",
+  "workspace": "/absolute/path/to/staged-workspace",
+  "prompt": "Use only local_work. Call project with {} to read the brief. Call view with {\"path\":\"sample.png\"} and describe the image.",
+  "target": {
+    "name": "antigravity-login",
+    "harness": {
+      "adapter": "antigravity",
+      "executable": "agy",
+      "permission": "read-only"
+    },
+    "backend": {
+      "auth": "agy-login",
+      "model": "gemini-4-neon-medium"
+    }
+  },
+  "stdioMcpServers": [
+    { "name": "local_work", "enabledTools": ["project", "view"] }
+  ],
+  "timeoutMs": 120000
+}

@@ -1,0 +1,252 @@
+import { lstat, mkdir, symlink, rm } from "node:fs/promises";
+import { mkdtempSync, mkdirSync } from "node:fs";
+import { homedir } from "node:os";
+import path from "node:path";
+import { AcpMcp } from "./acp-mcp.js";
+import { McpHttpBridge } from "./mcp-stdio.js";
+import { LocalMcpClient, type bindStdio } from "./mcp-local.js";
+import { directMcp } from "./tool-stdio.js";
+import { nonempty, row, type Row } from "./tool-events.js";
+import type { StdioChannel } from "./process.js";
+import type { OutputParser, ParsedOutput, RunRequest } from "./types.js";
+
+type Call = { tool: string; stage: "new" | "granted" | "active" | "returned" | "completed" };
+type Context = {
+  bindings: ReturnType<typeof bindStdio>; tokens: string[]; stateDir: string;
+  report(data: Row): void; delivered(): Promise<void>;
+};
+const loginPath = ".gemini/antigravity-cli/antigravity-oauth-token";
+async function statIfPresent(file: string) {
+  try { return await lstat(file); }
+  catch (e) { if ((e as NodeJS.ErrnoException).code !== "ENOENT") throw e; }
+}
+
+/** A new home for each ACP process. Reference only the cached native login,
+ * never import a user settings directory, plugin, MCP registration or hook. */
+export async function prepareAcpHome(home: string, workspace: string) {
+  if (process.platform === "win32") throw new Error("Antigravity ACP currently requires POSIX");
+  for (const name of [".agents", ".agent", ".gemini"]) {
+    if (await statIfPresent(path.join(workspace, name))) throw new Error("Use a staged workspace without Antigravity customizations");
+  }
+  const source = path.join(homedir(), loginPath), target = path.join(home, loginPath);
+  await mkdir(path.dirname(target), { recursive: true, mode: 0o700 });
+  const stat = await statIfPresent(source);
+  if (stat) {
+    if (!stat.isFile() || stat.uid !== process.getuid!()) throw new Error("Invalid Antigravity login file");
+    await symlink(source, target);
+  }
+}
+
+function requireFrame(test: unknown, detail: string): asserts test {
+  if (!test) throw new Error(detail);
+}
+
+/** One JSON-RPC session and one turn. Expose projected messages and real
+ * upstream tool activity only, never raw ACP packets or account metadata. */
+export class AntigravityAcp implements OutputParser {
+  private readonly result: ParsedOutput = { completed: false, failed: false, text: "", error: null,
+    usage: null, cost: null, sessionId: null, responseModel: null };
+  private readonly bridges: AcpMcp[] = [];
+  private readonly calls = new Map<string, Call>();
+  private readonly permissions = new Set<string | number>();
+  private channel!: StdioChannel;
+  private context!: Context;
+  private stage = "";
+  private id = 0;
+  private socketDir?: string;
+  private cleanup?: Promise<void>;
+  private canClose = false;
+
+  constructor(private readonly request: RunRequest) {}
+
+  start(channel: StdioChannel, context: Context) {
+    this.channel = channel;
+    this.context = context;
+    channel.signal.addEventListener("abort", () => this.revoke(), { once: true });
+    this.ask("initialize", { protocolVersion: 1, clientCapabilities: {} });
+  }
+  private ask(method: string, params: Row) {
+    this.stage = method;
+    this.channel.send({ jsonrpc: "2.0", id: ++this.id, method, params });
+  }
+  private fail(detail: string) {
+    if (this.result.failed || this.channel.signal.aborted) return;
+    this.result.failed = true;
+    this.result.error = "Antigravity ACP: " + detail;
+    this.channel.fail();
+  }
+  private revoke() {
+    this.cleanup ??= Promise.all(this.bridges.map(b => b.close())).then(() => {});
+  }
+  async dispose() {
+    this.revoke();
+    try { await this.cleanup; }
+    finally { if (this.socketDir) await rm(this.socketDir, { recursive: true, force: true }); }
+  }
+  private async open() {
+    const { tokens, stateDir, bindings } = this.context;
+    // Short paths also work under long macOS TMPDIRs. mkdtemp creates a
+    // private directory, removed even when a session fails before startup.
+    this.socketDir = mkdtempSync("/tmp/js-acp-");
+    const add = (name: string, tools: string[] | undefined, client: McpHttpBridge | LocalMcpClient) => {
+      this.bridges.push(new AcpMcp(name, client, tools, tool => this.admit(name, tool),
+        () => this.fail("MCP transport or authorization failed"), this.request.maxOutputBytes ?? 16_777_216));
+    };
+    for (const [i, server] of (this.request.mcpServers ?? []).entries()) {
+      add(server.name, server.enabledTools, new McpHttpBridge(server, tokens[i]!, directMcp));
+    }
+    for (const [i, binding] of bindings.entries()) {
+      const cwd = path.join(stateDir, "stdio-" + i);
+      mkdirSync(cwd, { mode: 0o700 });
+      add(binding.name, binding.enabledTools, new LocalMcpClient(binding, cwd, this.request, () => this.fail("Local MCP service exited")));
+    }
+    const servers = await Promise.all(this.bridges.map((b, i) => b.open(path.join(this.socketDir!, String(i)))));
+    if (this.channel.signal.aborted) return;
+    // agy 1.5.29 identifies permission prompts by tool title alone.
+    const names = this.bridges.flatMap(server => [...server.names]);
+    if (names.length !== new Set(names).size) return this.fail("Ambiguous tool names across MCP servers");
+    this.ask("session/new", { cwd: this.request.workspace, mcpServers: servers });
+  }
+
+  private async admit(server: string, tool: string) {
+    const entry = [...this.calls].find(([, call]) => call.tool === tool && call.stage === "granted");
+    requireFrame(this.stage === "session/prompt" && entry && !this.cleanup, "Unapproved tool call");
+    const [toolCallId, call] = entry;
+    call.stage = "active";
+    const report = (status: string) => this.context.report({ server, toolName: tool, toolCallId, status });
+    report("started");
+    await this.context.delivered();
+    this.channel.signal.throwIfAborted();
+    requireFrame(!this.cleanup, "Revoked tool call");
+    return (ok: boolean) => {
+      if (this.cleanup) return;
+      call.stage = "returned";
+      report(ok ? "completed" : "failed");
+      if (!ok) this.fail("MCP tool returned an error");
+    };
+  }
+
+  private permission(id: unknown, params: Row) {
+    const { toolCall, options } = params;
+    requireFrame((typeof id === "string" || typeof id === "number") && !this.permissions.has(id), "Invalid permission id");
+    this.permissions.add(id);
+    const call = row(toolCall) && typeof toolCall.toolCallId === "string" && this.calls.get(toolCall.toolCallId);
+    const choices = Array.isArray(options) ? options.filter(o => row(o) && o.kind === "allow_once") : [];
+    const optionId = choices[0]?.optionId;
+    if (this.stage !== "session/prompt" || !call || call.stage !== "new" ||
+        !row(toolCall) || toolCall.title !== "MCP Tool " + call.tool ||
+        choices.length !== 1 || !nonempty(optionId) || !Array.isArray(options) ||
+        options.filter(o => o?.optionId === optionId).length !== 1) {
+      this.channel.send({ jsonrpc: "2.0", id, result: { outcome: { outcome: "cancelled" } } });
+      return this.fail("Unrecognized tool permission");
+    }
+    call.stage = "granted";
+    this.channel.send({ jsonrpc: "2.0", id, result: { outcome: { outcome: "selected", optionId } } });
+  }
+
+  private update(update: unknown): ReturnType<OutputParser["push"]> {
+    requireFrame(row(update) && nonempty(update.sessionUpdate), "Malformed update");
+    const kind = update.sessionUpdate;
+    if (kind === "agent_message_chunk") {
+      requireFrame(this.stage === "session/prompt" && row(update.content) && update.content.type === "text" &&
+        typeof update.content.text === "string", "Unexpected message");
+      this.result.text += update.content.text;
+      return [{ type: "message", data: { delta: update.content.text, text: this.result.text } }];
+    }
+    if (kind === "tool_call" || kind === "tool_call_update") {
+      const id = update.toolCallId;
+      requireFrame(this.stage === "session/prompt" && nonempty(id), "Unexpected tool event");
+      if (kind === "tool_call") {
+        const tool = typeof update.title === "string" && /^MCP Tool ([A-Za-z0-9_-]{1,64})$/u.exec(update.title)?.[1];
+        requireFrame(tool && this.bridges.some(b => b.listed && b.names.has(tool)) && !this.calls.has(id), "Unknown or duplicate tool");
+        this.calls.set(id, { tool, stage: "new" });
+      }
+      const call = this.calls.get(id);
+      requireFrame(call && (update.title == null || update.title === "MCP Tool " + call.tool), "Tool identity changed");
+      if (update.status === "failed") this.fail("Native tool call failed");
+      if (update.status === "completed") {
+        requireFrame(call.stage === "returned", "Unverified tool completion");
+        call.stage = "completed";
+      }
+    }
+    return [];
+  }
+
+  private prompt() {
+    this.result.responseModel = this.request.target.backend.model;
+    this.ask("session/prompt", { sessionId: this.result.sessionId, prompt: [{ type: "text", text: this.request.prompt }] });
+  }
+  private response(result: unknown) {
+    const model = this.request.target.backend.model;
+    requireFrame(row(result), "Invalid RPC result");
+    switch (this.stage) {
+      case "initialize": {
+        requireFrame(result.protocolVersion === 1 && row(result.agentCapabilities), "Unsupported protocol");
+        const caps = result.agentCapabilities.sessionCapabilities;
+        this.canClose = row(caps) && row(caps.close);
+        this.stage = "opening";
+        void this.open().catch(() => this.fail("MCP startup or tool discovery failed"));
+        break;
+      }
+      case "session/new": {
+        const models = result.models;
+        requireFrame(nonempty(result.sessionId) && (!result.cwd || result.cwd === this.request.workspace), "Invalid session");
+        this.result.sessionId = result.sessionId;
+        requireFrame(row(models) && Array.isArray(models.availableModels) &&
+          models.availableModels.some(m => m?.modelId === model), "Requested model unavailable");
+        if (models.currentModelId === model) this.prompt();
+        else this.ask("session/set_model", { sessionId: result.sessionId, modelId: model });
+        break;
+      }
+      case "session/set_model":
+        requireFrame(result.modelId === undefined || result.modelId === model, "Model mismatch");
+        this.prompt();
+        break;
+      case "session/prompt":
+        requireFrame(result.stopReason === "end_turn", "Turn did not complete");
+        requireFrame(this.bridges.every(b => b.listed) && [...this.calls.values()].every(c => c.stage === "completed"),
+          "MCP activation or completion missing");
+        this.revoke();
+        if (this.canClose) { this.ask("session/close", { sessionId: this.result.sessionId }); break; }
+        this.complete();
+        break;
+      case "session/close": this.complete(); break;
+      default: throw new Error("Unexpected reply");
+    }
+  }
+  private complete() {
+    this.stage = "done";
+    this.result.completed = true;
+    this.channel.end();
+  }
+  push(value: unknown): ReturnType<OutputParser["push"]> {
+    if (this.channel.signal.aborted) return [];
+    try {
+      requireFrame(this.stage !== "done" && row(value) && value.jsonrpc === "2.0", "Unexpected frame");
+      if (value.method === undefined) {
+        requireFrame(value.id === this.id && !("params" in value), "Mismatched response");
+        if ("error" in value) this.fail("RPC failed during " + this.stage);
+        else this.response(value.result);
+      } else {
+        const params = value.params;
+        requireFrame(!("result" in value) && !("error" in value) && row(params), "Malformed request");
+        if (value.method === "session/update" || value.method === "session/request_permission") {
+          requireFrame(this.result.sessionId && params.sessionId === this.result.sessionId, "Mismatched session");
+          if (value.method === "session/request_permission") this.permission(value.id, params);
+          else {
+            requireFrame(value.id === undefined, "Unexpected update id");
+            return this.update(params.update);
+          }
+        } else requireFrame(value.id === undefined, "Unsupported agent request");
+      }
+    } catch (error) {
+      this.fail(error instanceof Error ? error.message : "Protocol failure");
+    }
+    return [];
+  }
+  finish(): ParsedOutput {
+    if (!this.result.completed) this.result.error ??= "Antigravity ACP ended without a complete turn";
+    if (this.result.error) { this.result.failed = true; this.result.completed = false; }
+    return structuredClone(this.result);
+  }
+}

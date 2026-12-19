@@ -2,6 +2,8 @@ import { appendFileSync, writeFileSync, constants } from "node:fs";
 import { access, lstat, mkdir, realpath, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { withMcpNoProxy } from "./mcp.js";
+import { bindStdio } from "./mcp-local.js";
+import { AntigravityAcp, prepareAcpHome } from "./antigravity-acp.js";
 import { assertPlan, getAdapter, RUNTIME_VERSION } from "./plan.js";
 import { parseToolJson } from "./tool-json.js";
 import { interactive, toolPort } from "./tool-stdio.js";
@@ -39,6 +41,7 @@ export async function run(input: ExecutionPlan, options: RunOptions = {}): Promi
   for (const value of Object.values({ ...baseEnvironment(), ...env })) if (/:\/\/[^\s/]+:[^\s/]+@/u.test(value)) redactor.add(value);
   let ownedState = false, logDir: string | undefined, sequence = 0, callbackError = false, parseError: string | null = null, metadataTimedOut = false;
   let mcpStartupError: string | null = null;
+  let acp: AntigravityAcp | undefined;
   let callbackQueue = Promise.resolve();
   const controller = new AbortController();
   const onAbort = (): void => controller.abort(); options.signal?.addEventListener("abort", onAbort, { once: true });
@@ -52,10 +55,12 @@ export async function run(input: ExecutionPlan, options: RunOptions = {}): Promi
   try {
     if (controller.signal.aborted) { result.status = "cancelled"; result.error = "Run cancelled before start"; }
     else {
+      const bindings = bindStdio(request, options.trustedStdioMcp), acpTokens: string[] = [];
       const workspace = await realpath(request.workspace), workspaceStat = await lstat(request.workspace);
       if (!workspaceStat.isDirectory() || workspaceStat.isSymbolicLink()) throw new Error("workspace must be an existing real directory");
       // Native cwd reports resolve parent aliases (for example /var on macOS).
       const runtimeRequest = { ...request, workspace }, parser = adapter.createParser(runtimeRequest);
+      if (parser instanceof AntigravityAcp) acp = parser;
       const parent = path.dirname(execution.stateDir); await mkdir(parent, { recursive: true, mode: 0o700 });
       const realState = path.join(await realpath(parent), path.basename(execution.stateDir));
       if (overlaps(realState, workspace)) throw new Error("Resolved stateDir overlaps workspace");
@@ -80,6 +85,7 @@ export async function run(input: ExecutionPlan, options: RunOptions = {}): Promi
       await newDirectory(execution.stateDir); ownedState = true;
       const processEnv = withMcpNoProxy(request, { ...baseEnvironment(), ...env, ...execution.process.env });
       await prepareStateDirectories(processEnv, execution.stateDir);
+      if (acp) await prepareAcpHome(processEnv.HOME!, workspace);
       if (adapter.id === "cursor-agent") await assertCursorWorkspace(request.workspace);
       if (builtInIds.has(adapter.id)) {
         const metadataDir = path.join(execution.stateDir, "metadata");
@@ -124,7 +130,9 @@ export async function run(input: ExecutionPlan, options: RunOptions = {}): Promi
           } finally { if (timer) clearTimeout(timer); if (abortCredential) controller.signal.removeEventListener("abort", abortCredential); }
         } catch { throw new Error("Credential resolution failed or exceeded the task deadline"); }
         if (typeof key !== "string" || !key || key.includes("\0")) throw new Error(`Missing credential: ${credential.ref}`);
-        redactor.add(key); processEnv[credential.envVar] = key;
+        redactor.add(key);
+        if (acp) acpTokens.push(key);
+        else processEnv[credential.envVar] = key;
       }
       if (logDir) {
         writeFileSync(path.join(logDir, "plan.json"), JSON.stringify(redactor.value(execution), null, 2) + "\n", { mode: 0o600, flag: "wx" });
@@ -136,6 +144,10 @@ export async function run(input: ExecutionPlan, options: RunOptions = {}): Promi
       if (remaining <= 0) { result.status = "timed_out"; result.error = "Task deadline exceeded before process start"; }
       else {
         const driver = request.strictTools && interactive(parser) ? parser : undefined;
+        const delivered = async () => {
+          await callbackQueue;
+          controller.signal.throwIfAborted();
+        };
         const credential = execution.mcpCredentials?.[0];
         const token = driver && credential ? processEnv[credential.envVar] : undefined;
         if (driver && credential) delete processEnv[credential.envVar];
@@ -147,10 +159,10 @@ export async function run(input: ExecutionPlan, options: RunOptions = {}): Promi
           onLine: (stream, line) => {
             // Interactive replies may carry account metadata. Only its parser's
             // deliberately projected events may leave the protocol boundary.
-            if (logDir && !driver) appendFileSync(path.join(logDir, `${stream}.log`), redactor.text(line) + "\n", { mode: 0o600 });
+            if (logDir && !driver && !acp) appendFileSync(path.join(logDir, `${stream}.log`), redactor.text(line) + "\n", { mode: 0o600 });
             if (!line.trim()) return;
             if (stream === "stderr") {
-              if (driver) return;
+              if (driver || acp) return;
               emit("diagnostic", { stream, text: line });
               // DSH treats custom plugin activation failures as optional. An
               // explicitly requested runtime MCP entry must fail this run.
@@ -161,18 +173,17 @@ export async function run(input: ExecutionPlan, options: RunOptions = {}): Promi
               }
               return;
             }
-            try { for (const event of parser.push(driver ? parseToolJson(line) : JSON.parse(line))) emit(event.type, event.data); }
+            try { for (const event of parser.push(driver || acp ? parseToolJson(line) : JSON.parse(line))) emit(event.type, event.data); }
             catch {
               parseError ??= "Agent emitted malformed or unsupported JSON events";
-              if (driver) throw new Error(parseError);
+              if (driver || acp) throw new Error(parseError);
               emit("raw", { text: line });
             }
           },
-        }, driver ? channel => driver.connect(toolPort(channel, request.mcpServers![0]!, token!,
-          data => emit("raw", data), async () => {
-            await callbackQueue;
-            controller.signal.throwIfAborted();
-          }), execution.runtimeVersion) : undefined);
+        }, acp ? channel => acp!.start(channel, { bindings, tokens: acpTokens,
+          stateDir: execution.stateDir, report: data => emit("tool", data), delivered })
+          : driver ? channel => driver.connect(toolPort(channel, request.mcpServers![0]!, token!,
+            data => emit("raw", data), delivered), execution.runtimeVersion) : undefined);
         let parsed = parser.finish();
         let inspectionTimedOut = false, inspectionCancelled = false, inspectionVerified = false;
         if (adapter.id === "opencode" && processSucceeded(processResult) && !parseError && parsed.sessionId && !controller.signal.aborted) {
@@ -198,6 +209,7 @@ export async function run(input: ExecutionPlan, options: RunOptions = {}): Promi
         else if (mcpStartupError) { result.status = "failed"; result.error = mcpStartupError; result.usage = null; result.cost = null; }
         else if (inspectionCancelled && !callbackError) { result.status = "cancelled"; result.error = "Run cancelled during OpenCode session inspection"; }
         else if (processResult.timedOut || inspectionTimedOut) { result.status = "timed_out"; result.error = processResult.error ?? parsed.error; }
+        else if (acp && processResult.error === "Interactive agent protocol failed" && parsed.error) result.error = parsed.error;
         else if (processResult.error || processResult.exitCode !== 0 || parseError || parsed.failed || !parsed.completed) result.error = processResult.error ?? parseError ?? parsed.error ?? (processResult.exitCode !== 0 ? `Agent process exited with ${processResult.signal ?? processResult.exitCode}` : "Agent ended without a terminal completion event");
         else { result.status = "completed"; result.error = null; }
       }
@@ -207,6 +219,7 @@ export async function run(input: ExecutionPlan, options: RunOptions = {}): Promi
     result.error = cause instanceof Error ? cause.message : "Runtime failed";
   } finally {
     options.signal?.removeEventListener("abort", onAbort);
+    if (acp) await acp.dispose().catch(() => { result.status = "failed"; result.error = "Failed to revoke Antigravity MCP session"; });
     if (ownedState) await rm(execution.stateDir, { recursive: true, force: true }).catch(() => { result.status = "failed"; result.error = "Failed to clean up temporary runtime state"; });
   }
   // Ordered observers have a bounded drain; a broken observer cannot keep a run alive forever.

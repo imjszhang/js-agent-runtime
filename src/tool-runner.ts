@@ -6,7 +6,7 @@ import type { ToolEndpointOptions } from "./tool-endpoint.js";
 import type { ToolSessionOptions } from "./tool-session.js";
 import type { RunRequest } from "./types.js";
 
-export type ToolRunRequest = Omit<RunRequest, "strictTools" | "mcpServers">;
+export type ToolRunRequest = Omit<RunRequest, "strictTools" | "mcpServers" | "stdioMcpServers">;
 export type ToolRunOptions = Omit<ToolSessionOptions, "requireRunIdentity"> &
   Pick<ToolEndpointOptions, "tools" | "maxBodyBytes" | "integersOnly"> & {
     /** Provider name used in the agent's tool namespace. */
@@ -27,7 +27,7 @@ export async function runToolSession(input: ToolRunRequest, options: ToolRunOpti
   const { signal, serverName, serverInfoName = serverName, maxBodyBytes, integersOnly, handle,
     completionTimeoutMs, onReceipt, onExpired, onTrace, onStart } = options;
   signal?.throwIfAborted();
-  if ("mcpServers" in input || "strictTools" in input || typeof handle !== "function")
+  if ("mcpServers" in input || "stdioMcpServers" in input || "strictTools" in input || typeof handle !== "function")
     throw new TypeError("Provide one local tool catalog and handler");
   const request = structuredClone(input);
   const tools = structuredClone(options.tools);

@@ -27,11 +27,17 @@ export type Harness = {
 };
 export type Target = { name: string; harness: Harness; backend: Backend | ExtensionBackend };
 export type McpServer = { name: string; url: string; bearerTokenRef: string; enabledTools?: string[] };
+/** A grant, never an executable supplied by a serialized request. */
+export type StdioMcpServer = { name: string; enabledTools: string[] };
+/** Host-owned launch configuration and upper bound on the tools available to a run. */
+export type TrustedStdioMcp = { command: string; args?: string[]; enabledTools: string[] };
 export type RunRequest = {
   runId: string; workspace: string; prompt: string; target: Target; timeoutMs: number;
   maxOutputBytes?: number; terminationGraceMs?: number; stateDir?: string;
   /** Explicit HTTP servers only; never imports user or workspace MCP configuration. */
   mcpServers?: McpServer[];
+  /** Named local services bound by the host in run(). Currently Antigravity ACP. */
+  stdioMcpServers?: StdioMcpServer[];
   /** Require one loopback server, an explicit tool list and no built-in tools. */
   strictTools?: true;
 };
@@ -105,6 +111,8 @@ export type RunOptions = {
   signal?: AbortSignal;
   onEvent?: (event: RuntimeEvent) => void | Promise<void>;
   resolveCredential?: (ref: string) => string | undefined | Promise<string | undefined>;
+  /** Trusted host code only. Never populate this map from user or project configuration. */
+  trustedStdioMcp?: Record<string, TrustedStdioMcp>;
   /** New directory only. Contains runtime records, never application business files. */
   runDir?: string;
   /** Explicit operational environment. Credential and agent configuration overrides are rejected. */

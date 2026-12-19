@@ -9,9 +9,8 @@ import type { McpServer, OutputParser } from "./types.js";
 
 // A host with NODE_USE_ENV_PROXY can send even numeric loopback URLs through
 // its proxy. Use a direct, single-use socket. Never follow a redirect.
-const direct: McpTransport = (url, { method, headers, signal, body }) => new Promise((resolve, reject) => {
+export const directMcp: McpTransport = (url, { method, headers, signal, body }) => new Promise((resolve, reject) => {
   const endpoint = new URL(url);
-  if (!["127.0.0.1", "[::1]"].includes(endpoint.hostname)) throw new Error("Expected a local MCP endpoint");
   const send = endpoint.protocol === "https:" ? https : http;
   const req = send(endpoint, { method, headers, signal, agent: false }, response => {
     const status = response.statusCode ?? 500;
@@ -48,7 +47,8 @@ export function interactive(parser: OutputParser): parser is InteractiveParser {
 
 export function toolPort(channel: StdioChannel, server: McpServer, token: string, report: ToolPort["report"],
                          delivered: () => Promise<void>): ToolPort {
-  const client = new McpHttpBridge({ url: server.url, enabledTools: server.enabledTools }, token, direct);
+  if (!["127.0.0.1", "[::1]"].includes(new URL(server.url).hostname)) throw new Error("Expected a local MCP endpoint");
+  const client = new McpHttpBridge({ url: server.url, enabledTools: server.enabledTools }, token, directMcp);
   const { signal } = channel;
   signal.addEventListener("abort", () => { void client.close(); }, { once: true });
   async function request(id: string, method: string, params: Record<string, unknown>) {

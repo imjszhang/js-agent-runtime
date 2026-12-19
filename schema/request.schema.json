@@ -15,6 +15,7 @@
     "stateDir": {"$ref": "#/$defs/absolutePath"},
     "strictTools": {"const": true},
     "mcpServers": {"type": "array", "maxItems": 16, "items": {"$ref": "#/$defs/mcpServer"}},
+    "stdioMcpServers": {"type": "array", "maxItems": 16, "items": {"$ref": "#/$defs/stdioMcpServer"}},
     "target": {
       "type": "object",
       "additionalProperties": false,
@@ -134,11 +135,36 @@
   "allOf": [{
     "if": {"required": ["mcpServers"], "properties": {"mcpServers": {"minItems": 1}}},
     "then": {"properties": {"target": {"properties": {"harness": {
-      "properties": {"adapter": {"enum": ["codex", "claude-code", "deepseek-harness", "cursor-agent"]}},
+      "properties": {"adapter": {"enum": ["codex", "claude-code", "deepseek-harness", "cursor-agent", "antigravity"]}},
       "not": {"required": ["adapter", "permission"], "properties": {"adapter": {"const": "cursor-agent"}, "permission": {"const": "bypass"}}}
     }}}}}
+  }, {
+    "if": {"required": ["stdioMcpServers"], "properties": {"stdioMcpServers": {"minItems": 1}}},
+    "then": {"properties": {"target": {"properties": {"harness": {"properties": {"adapter": {"const": "antigravity"}}}}}}}
+  }, {
+    "if": {
+      "properties": {"target": {"properties": {"harness": {"properties": {"adapter": {"const": "antigravity"}}}}}},
+      "anyOf": [
+        {"required": ["mcpServers"], "properties": {"mcpServers": {"minItems": 1}}},
+        {"required": ["stdioMcpServers"], "properties": {"stdioMcpServers": {"minItems": 1}}}
+      ]
+    },
+    "then": {
+      "not": {"required": ["strictTools"]},
+      "properties": {"target": {"properties": {
+        "backend": {"$ref": "#/$defs/antigravityLogin"},
+        "harness": {"properties": {"permission": {"enum": ["read-only", "workspace-write"]}}}
+      }}}
+    }
   }],
   "$defs": {
+    "stdioMcpServer": {
+      "type": "object", "additionalProperties": false, "required": ["name", "enabledTools"],
+      "properties": {
+        "name": {"type": "string", "pattern": "^[A-Za-z0-9_-]{1,32}$"},
+        "enabledTools": {"type": "array", "minItems": 1, "uniqueItems": true, "maxItems": 256, "items": {"type": "string", "pattern": "^[A-Za-z0-9_-]{1,64}$"}}
+      }
+    },
     "mcpServer": {
       "type": "object", "additionalProperties": false, "required": ["name", "url", "bearerTokenRef"],
       "properties": {

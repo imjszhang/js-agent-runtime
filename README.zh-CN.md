@@ -173,7 +173,7 @@ const result = await run(execution, {
 
 ### 显式 MCP 服务
 
-Codex、Claude Code、DeepSeek Harness 和 Cursor Agent 支持为每次运行显式提供 HTTP MCP 服务清单；其他适配器拒绝非空清单。省略或传入 `[]` 保持既有隔离，不会读取全局或项目 MCP 注册文件。
+Codex、Claude Code、DeepSeek Harness、Cursor Agent 和 [Antigravity ACP](#通过-acp-显式挂载工具) 支持为每次运行显式提供 HTTP MCP 服务清单。其他适配器拒绝非空清单。省略或传入 `[]` 保持既有隔离，不会读取全局或项目 MCP 注册文件。
 
 ```js
 const execution = plan({
@@ -188,7 +188,7 @@ const execution = plan({
 const result = await run(execution, { resolveCredential: ref => credentials[ref] });
 ```
 
-`bearerTokenRef` 与模型凭据使用同一调用方解析器。`plan()`、`probe()` 不解析凭据，也不连接 MCP；计划仅记录 `mcpCredentials: [{ref, envVar}]`。`run()` 才解析 token、加入脱敏器，并通过 `JS_AGENT_RUNTIME_MCP_TOKEN_<index>` 交给原生 CLI。命令参数和生成的配置文件只含环境变量引用，不含 token；调用方仍需把凭据源放在模型无法读取的位置。每个显式 MCP 端点的主机名会加入本次子进程的 `NO_PROXY` 和 `no_proxy`，保留已有排除项，不改变全局代理设置。
+`bearerTokenRef` 与模型凭据使用同一调用方解析器。`plan()`、`probe()` 不解析凭据，也不连接 MCP；计划仅记录 `mcpCredentials: [{ref, envVar}]`。`run()` 才解析 token、加入脱敏器，通常通过 `JS_AGENT_RUNTIME_MCP_TOKEN_<index>` 交给原生 CLI。Antigravity ACP 与 Codex 严格交互模式将令牌留在宿主侧。命令参数和生成的配置文件只含环境变量引用，不含 token；调用方仍需把凭据源放在模型无法读取的位置。每个显式 MCP 端点的主机名会加入本次子进程的 `NO_PROXY` 和 `no_proxy`，保留已有排除项，不改变全局代理设置。
 
 `enabledTools` 是上游原始工具名称的精确清单；省略表示该显式服务的全部工具，`[]` 表示不启用任何工具。文件权限不会推断 MCP 权限，只读应用必须提供只读工具清单。URL 禁止内嵌凭据、查询参数和片段。Codex 使用原生 Streamable HTTP 与 `enabled_tools`；Claude、DSH 和 Cursor 通过各自原生 MCP 客户端启动本库的 stdio 权限桥，再连接唯一配置的 HTTP 端点。桥同时过滤工具发现和拒绝未允许／不存在的调用，支持 JSON/SSE、会话清理与取消；首版不支持资源、提示模板或服务端主动调用客户端。原生 CLI 可能规范化服务名称中的标点。
 
@@ -229,7 +229,8 @@ const { sessionId, names } = await runToolSession(
 | Claude Code | 支持 | 订阅登录，仅离线样本验证。默认登录隔离要求 macOS，Linux 需单独指定 `claudeConfigDir`，Windows 无此 MCP 路径。 |
 | Codex | 支持 | ChatGPT 原生登录、固定模型。严格 v1 限定 CLI `0.179.0-alpha.5.1` 的隔离 App Server 协议。macOS 上使用原生 CLI 离线验证，登录和模型服务由测试模拟。 |
 | DeepSeek Harness | 支持 | 未开放。无头 API 密钥路径缺少原生登录证明，默认内置工具和事件截断也不满足严格契约。 |
-| OpenCode V2、Antigravity CLI、Pi | 未支持 | 当前 Runtime 没有显式 MCP 路径。 |
+| Antigravity CLI | 支持 | POSIX 下使用 Google 登录及 ACP，未提供严格 v1 合约。 |
+| OpenCode V2、Pi | 未支持 | 当前 Runtime 没有显式 MCP 路径。 |
 
 扩展须声明 `adapter.mcp`，宿主还需显式授予 `registerAdapter(adapter, { trustedMcp: true })`。严格模式另需 `mcp.strict` 的契约版本 1、原生登录方式、经核准的命令和解码器。放行前必须核实工作区、模型、会话、工具来源、参数及精确返回，排除内置工具并验证冲突样本。包内 JSON Schema 描述内置适配器，扩展注册属于进程内可信代码操作。
 
@@ -349,11 +350,43 @@ Windows 垫片源码位于 `src/cursor-shell-win.cs`；在 Windows 上使用 `np
 
 使用 `adapter: 'antigravity'`、已安装的 `agy`，以及 `{auth: 'agy-login', model, reasoningEffort?}` 或 `{auth: 'gemini-api-key', model, apiKeyEnv?, baseURL?, reasoningEffort?}`。参见 [API 示例](examples/antigravity-api.json)和 [Google 登录示例](examples/antigravity-login.json)。这是专用后端。`gemini-api-key` 不是 Responses、Messages 或 Chat Completions：本次 settings 把 `modelProvider` 设为 `gemini`，Key 只在执行开始时注入为 `GEMINI_API_KEY`。设置 `baseURL` 时，它会成为 `GOOGLE_GEMINI_BASE_URL`。`agy-login` 复用交互式 `agy` 已经缓存的 Google 登录。CLI 没有不接触凭据的登录状态命令，因此 `probe({checkLogin:true})` 会跳过这项检查；缺少登录会在 `run()` 期间失败。
 
-进程为 `agy --output-format stream-json --disable-slash-commands`，再加上 `--model`、可选的 `--effort`，以及指向临时文件的 `--settings`。打印模式从紧跟 `--print` 的参数读取提示词，所以该标志放在最后。计划同时把同一份提示词放在 stdin；当前 `agy` 在打印模式会忽略普通 stdin。超过 100,000 字节的提示词会在执行前被拒绝。`--print-timeout` 跟随 `timeoutMs`。`reasoningEffort` 只能是 `low`、`medium`、`high`、`xhigh` 或 `max`，并且必须与所选模型标识一致。
+#### 通过 ACP 显式挂载工具
+
+适配器 v2 在 `mcpServers` 或 `stdioMcpServers` 非空时运行 `agy acp`。请重新生成 v1 计划。此路径需要 POSIX、可信的 CLI、`agy-login` 和该账号可用的完整模型 ID。暂存工作区根目录不能有 `.agents`、`.agent` 或 `.gemini`。若传入 `reasoningEffort`，它必须与模型后缀一致。ACP 路径不支持 API Key、`bypass`、项目上下文或 `strictTools`。两种沙箱权限都在会话设置中禁用原生命令、文件和网页访问，调用方应按任务要求单独授权 MCP 工具。
+
+HTTP 服务沿用[现有请求格式](#显式-mcp-服务)。本地 stdio 服务可参考[请求示例](examples/antigravity-mcp.json)。宿主只在 `run()` 时将名称绑定到可信程序。
+
+```js
+const execution = plan({
+  ...request,
+  stdioMcpServers: [{ name: 'local_work', enabledTools: ['project', 'view'] }],
+});
+const result = await run(execution, {
+  trustedStdioMcp: {
+    local_work: {
+      command: '/absolute/path/to/python3',
+      args: ['-IB', '/absolute/path/to/trusted-server.py'],
+      enabledTools: ['project', 'view'],
+    },
+  },
+  onEvent(event) {
+    if (event.type === 'tool') console.log(event.data.toolName, event.data.status);
+  },
+});
+```
+
+- 可执行文件和参数由可信宿主代码提供。使用绝对路径，参数中不要带密钥。计划哈希覆盖授权清单，无法验证宿主绑定的程序内容。本地服务拥有宿主权限，在独立目录中以精简环境运行，不继承 Agent 凭据。服务自身负责限制文件、网络和参数。
+- 本地工具清单必须非空且在宿主授权范围内。HTTP 和 stdio 服务合计最多 16 个。审批标题只标明工具名，因此同一会话内服务名不可重复，可见工具名也须跨服务唯一。对参数较多的工具，建议在提示词里写清必填字段。
+- 运行库只将已有的原生登录文件链接到临时主目录，关闭默认自定义项和额外点数，为每个服务建立独立的 stdio 通道。HTTP 令牌和本地启动命令均留在宿主侧。每次调用都需单次授权，并与实际 MCP 调用匹配。工具结果保留原生图片等内容块。正常结束、失败、超时或取消时撤销通道并停止本地服务。
+- 可通过 `tool` 事件的 `server`、`toolName`、`toolCallId` 和 `status` 检查调用，另行复验业务结果。运行成功要求工具清单激活、已发起的调用完成、收到 `end_turn` 且进程正常退出。指定工具是否实际使用仍须核实。运行日志不保存 ACP 原始报文，用量和费用保留 `null`，模型字段记录会话接受的模型选择。
+
+#### 打印模式
+
+两份 MCP 清单均为空或省略时，进程为 `agy --output-format stream-json --disable-slash-commands`，再加上 `--model`、可选的 `--effort`，以及指向临时文件的 `--settings`。打印模式从紧跟 `--print` 的参数读取提示词，所以该标志放在最后。计划同时把同一份提示词放在 stdin；当前 `agy` 在打印模式会忽略普通 stdin。超过 100,000 字节的提示词会在执行前被拒绝。`--print-timeout` 跟随 `timeoutMs`。`reasoningEffort` 只能是 `low`、`medium`、`high`、`xhigh` 或 `max`，并且必须与所选模型标识一致。
 
 `read-only` 使用 `--sandbox --mode plan`，并在本次 settings 中拒绝写入、命令、网页和 MCP。`workspace-write` 使用 `--sandbox --mode accept-edits`，允许工作区内的读取和写入，并拒绝网页、MCP 以及对临时状态目录的写入。需要离开沙箱的命令不会被预先批准。headless 模式下，仍需审批的动作会被静默拒绝，进程仍可能以 0 和 `SUCCESS` 结束。`bypass` 传入 `--dangerously-skip-permissions`，不添加本次拒绝规则。它不是文件系统边界。`~/.gemini` 里已有的拒绝规则仍然生效。
 
-打印模式不能把 `~/.gemini` 指到其他目录。用户技能、插件、hooks、MCP 和对话数据都仍在范围内。即使工作区从未被信任，其中的 `.agents/hooks.json` 也可能执行；`--sandbox` 和命令拒绝规则都拦不住这些 hook。非空 `mcpServers` 和 `contextMode: 'project'` 会被拒绝。计划哈希不能冻结这些由用户 CLI 持有的状态。调用方需要使用自己信任的暂存工作区。两种认证都保留真实用户主目录，以便 CLI 找到该状态，并在 Google 登录时使用钥匙串。
+打印模式不能把 `~/.gemini` 指到其他目录。用户技能、插件、hooks、MCP 和对话数据都仍在范围内。即使工作区从未被信任，其中的 `.agents/hooks.json` 也可能执行；`--sandbox` 和命令拒绝规则都拦不住这些 hook。打印模式拒绝 `contextMode: 'project'`。计划哈希不能冻结这些由用户 CLI 持有的状态。调用方需要使用自己信任的暂存工作区。打印模式下两种认证都保留真实用户主目录，以便 CLI 找到该状态，并在 Google 登录时使用钥匙串。
 
 成功结果要求一次 `init`、一次 `status` 为 `SUCCESS` 的 `result`、一致的对话 ID、与请求一致的工作目录，以及退出码 0。该结果之后再出现事件会使本次运行失败。用量照录报告的输入、输出、思考和缓存读取计数。`cost` 保持 `null`。`responseModel` 取 `init` 中的模型（如果 CLI 提供）。没有固定 Antigravity CLI 版本。Windows 执行和 Gemini API Key 认证尚未验证。
 

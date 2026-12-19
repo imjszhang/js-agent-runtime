@@ -16,7 +16,7 @@ try {
   npm(['install', '--offline', '--ignore-scripts', '--no-audit', '--no-fund', join(temp, filename)], { cwd: temp, stdio: 'inherit' });
   writeFileSync(join(temp, 'smoke.mjs'), `
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { readFileSync, existsSync } from 'node:fs';
 import { targets } from './node_modules/js-agent-runtime/examples/inventory/simulator.mjs';
 import { plan, probe, run, listAdapters, RUNTIME_VERSION, strictToolCapabilities,
   createToolSession, runToolSession, openToolEndpoint, validToolDetail, validToolTrace, toolArgumentsHash, ToolSessionError } from 'js-agent-runtime';
@@ -24,6 +24,15 @@ assert.equal(RUNTIME_VERSION, ${JSON.stringify(JSON.parse(readFileSync('package.
 for (const fn of [plan, probe, run, listAdapters, runToolSession, openToolEndpoint, validToolDetail, validToolTrace]) assert.equal(typeof fn, 'function');
 assert.deepEqual(listAdapters().map(adapter => adapter.id).sort(), ['antigravity', 'claude-code', 'codex', 'cursor-agent', 'deepseek-harness', 'opencode', 'pi']);
 assert.ok(JSON.parse(readFileSync(new URL(import.meta.resolve('js-agent-runtime/schema')), 'utf8')));
+const acp = plan({
+  runId:'acp',workspace:process.cwd(),prompt:'offline',timeoutMs:1000,
+  target:{name:'acp',harness:{adapter:'antigravity',permission:'read-only',executable:'agy'},
+    backend:{auth:'agy-login',model:'gemini-4-neon-medium'}},
+  stdioMcpServers:[{name:'images',enabledTools:['view']}]
+});
+assert.equal(acp.process.args[0],'acp');
+assert.equal(strictToolCapabilities(acp.request.target).supported,false);
+assert.ok(existsSync(new URL('./acp-relay.js',import.meta.resolve('js-agent-runtime'))));
 const target = targets.find(t => t.harness.adapter === 'codex');
 assert.equal(strictToolCapabilities(target).contract, 1);
 assert.equal(strictToolCapabilities({ name: 'dsh', harness: { adapter: 'deepseek-harness', permission: 'read-only', executable: 'dsh' },
@@ -45,9 +54,15 @@ console.log('Installed tarball imports, strict tool session and schema export pa
   execFileSync(process.execPath, [join('node_modules', 'js-agent-runtime', 'examples', 'inventory', 'offline.mjs')],
     { cwd: temp, stdio: 'inherit', timeout: 30_000 });
   writeFileSync(join(temp, 'smoke.mts'), `
-import { plan, createToolSession, runToolSession, strictToolCapabilities, type ToolReceipt, type ToolExpiryReceipt, type ToolTrace,
+import { plan, run, createToolSession, runToolSession, strictToolCapabilities, type ToolReceipt, type ToolExpiryReceipt, type ToolTrace,
   type ToolSessionOptions, type RunRequest, type RuntimeEvent } from 'js-agent-runtime';
 const build: (request: RunRequest) => unknown = plan;
+export function localImages(request: RunRequest, command: string) {
+  const enabledTools = ['view'];
+  return run(plan({...request, stdioMcpServers: [{name:'images',enabledTools}]}), {
+    trustedStdioMcp: {images: {command,args:[],enabledTools}}
+  });
+}
 export async function inventory(request: RunRequest) {
   const { runId, workspace, timeoutMs, prompt, target } = request;
   const result = await runToolSession({ runId, workspace, timeoutMs, prompt, target }, {

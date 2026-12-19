@@ -2,7 +2,7 @@
 import { pathToFileURL } from "node:url";
 import { createRedactor } from "./redaction.js";
 
-type Rpc = { jsonrpc: "2.0"; id?: string | number; method?: string; params?: Record<string, unknown>; result?: any; error?: unknown };
+export type Rpc = { jsonrpc: "2.0"; id?: string | number; method?: string; params?: Record<string, unknown>; result?: any; error?: unknown };
 type BridgeConfig = { url: string; tokenEnv: string; enabledTools?: string[] };
 export type McpTransport = (url: string, options: {
   method: string; headers: Record<string, string>; body?: string; signal: AbortSignal; redirect: "error";

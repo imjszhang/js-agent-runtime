@@ -5,6 +5,12 @@ during 0.x development, breaking changes increment the minor version.
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-19
+
+- Antigravity adapter v2 selects native ACP for explicit MCP with a cached Google login on POSIX. Recreate older plans. Requests with empty or omitted lists keep print mode, including Gemini API key support.
+- Support HTTP grants and named local `stdioMcpServers` with host-only `run(..., { trustedStdioMcp })` bindings. The runtime filters discovery and calls, retains image content, keeps HTTP credentials outside the agent and revokes access on termination. Strict v1 remains unavailable for Antigravity.
+- Add ACP protocol, permission, cancellation, packaging and transport tests. Document the new request format and execution boundaries in both READMEs.
+
 ## [0.5.1] - 2026-12-19
 
 - Add an optional authenticated loopback endpoint, a single-call strict session API, independent expiry receipts and v1 diagnostic validators. The low-level session API remains available.
