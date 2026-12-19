@@ -5,6 +5,14 @@ during 0.x development, breaking changes increment the minor version.
 
 ## [Unreleased]
 
+## [0.5.1] - 2026-12-19
+
+- Add an optional authenticated loopback endpoint, a single-call strict session API, independent expiry receipts and v1 diagnostic validators. The low-level session API remains available.
+- Move MCP declarations, native evidence decoding and model matching to the adapters. Extensions require explicit host approval.
+- Add strict v1 support for the pinned Codex App Server with ChatGPT login, an isolated dynamic tool catalog, host-owned loopback credentials and verified call and return evidence. Ordinary Codex runs retain their existing exec route.
+- Exercise one inventory application through three simulated protocols and the installed tarball. Verify the native Codex CLI against a local Responses fixture with simulated login.
+- Add a separate headless DeepSeek feasibility check for native login, tool isolation, event truncation and large results. Strict support stays disabled.
+
 ## [0.5.0] - 2026-12-19
 
 - Add opt-in strict loopback tool sessions with native identity checks, ordered admission and return receipts, a single bounded wait, and redacted phase diagnostics. Cursor Agent and Claude Code subscription encodings have portable fixture coverage. Existing MCP callers retain their original permissions.

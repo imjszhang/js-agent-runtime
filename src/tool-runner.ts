@@ -1,0 +1,66 @@
+import { plan } from "./plan.js";
+import { run } from "./run.js";
+import { openToolEndpoint } from "./tool-endpoint.js";
+import { createToolSession } from "./tool-session.js";
+import type { ToolEndpointOptions } from "./tool-endpoint.js";
+import type { ToolSessionOptions } from "./tool-session.js";
+import type { RunRequest } from "./types.js";
+
+export type ToolRunRequest = Omit<RunRequest, "strictTools" | "mcpServers">;
+export type ToolRunOptions = Omit<ToolSessionOptions, "requireRunIdentity"> &
+  Pick<ToolEndpointOptions, "tools" | "maxBodyBytes" | "integersOnly"> & {
+    /** Provider name used in the agent's tool namespace. */
+    serverName: string;
+    /** Optional application name in the MCP initialize response. */
+    serverInfoName?: string;
+    onStart?: () => void;
+    /** Validate business arguments and return a JSON value. Never retry a lost reply. */
+    handle: (name: string, args: Record<string, unknown>, sessionId: string, signal: AbortSignal) => unknown;
+  };
+
+/**
+ * Run one pinned agent with a private endpoint. The application owns its
+ * workspace, business effects and storage. Only inject a trusted executor:
+ * it has the same credential and event authority as run().
+ */
+export async function runToolSession(input: ToolRunRequest, options: ToolRunOptions, execute = run) {
+  const { signal, serverName, serverInfoName = serverName, maxBodyBytes, integersOnly, handle,
+    completionTimeoutMs, onReceipt, onExpired, onTrace, onStart } = options;
+  signal?.throwIfAborted();
+  if ("mcpServers" in input || "strictTools" in input || typeof handle !== "function")
+    throw new TypeError("Provide one local tool catalog and handler");
+  const request = structuredClone(input);
+  const tools = structuredClone(options.tools);
+  const ref = "LOCAL_TOOL_SESSION";
+  let session: ReturnType<typeof createToolSession> | undefined;
+  const endpoint = await openToolEndpoint({
+    signal, tools, maxBodyBytes, integersOnly, serverName: serverInfoName,
+    capture: () => session?.capture() ?? null,
+    reject: () => session?.reject(),
+    handle: (name, args, id, ticket) => session!.invoke(ticket, name, args, id,
+      (sessionId, live) => handle(name, args, sessionId, live)),
+  });
+  try {
+    signal?.throwIfAborted();
+    const server = { name: serverName, url: endpoint.url, bearerTokenRef: ref, enabledTools: tools.map(t => t.name) };
+    const execution = plan({ ...request, strictTools: true, mcpServers: [server] });
+    if (execution.credential || execution.mcpCredentials?.length !== 1 || execution.mcpCredentials[0]?.ref !== ref)
+      throw new Error("Unexpected tool session credentials");
+    session = createToolSession(execution, {
+      signal, completionTimeoutMs, onReceipt, onExpired, onTrace, requireRunIdentity: true,
+    });
+    session.signal.addEventListener("abort", endpoint.close, { once: true });
+    onStart?.();
+    session.signal.throwIfAborted();
+    const result = await execute(execution, {
+      signal: session.signal, onEvent: session.event,
+      resolveCredential: key => key === ref ? endpoint.token : undefined,
+    });
+    return session.finish(result);
+  } catch (error) {
+    throw session?.error ?? error;
+  } finally {
+    session?.close();
+    await endpoint.close();
+  }
+}

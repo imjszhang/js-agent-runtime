@@ -39,16 +39,25 @@ function killWindowsTree(pid: number): boolean {
 }
 /** No shell interpolation. POSIX children own a process group, including renderer descendants.
  * Windows children are ended as a process tree while the root is still running. */
-export async function runProcess(processPlan: ProcessPlan, options: ProcessOptions): Promise<ProcessResult> {
+export function runProcess(processPlan: ProcessPlan, options: ProcessOptions): Promise<ProcessResult> {
+  return runStdioProcess(processPlan, options);
+}
+
+/** Internal interactive protocols use the same time, output and process-tree limits. */
+export type StdioChannel = { send(packet: unknown): void; end(): void; fail(): void; signal: AbortSignal };
+export async function runStdioProcess(processPlan: ProcessPlan, options: ProcessOptions,
+                                      connect?: (channel: StdioChannel) => void): Promise<ProcessResult> {
   const empty = (): ProcessResult => ({ stdout: "", stderr: "", exitCode: null, signal: null, timedOut: false, cancelled: false, error: null });
   if (options.signal?.aborted) return { ...empty(), cancelled: true, error: "Run cancelled before process start" };
   return new Promise(resolve => {
     const result = empty();
+    const live = new AbortController();
     // On Windows `detached` means DETACHED_PROCESS (no console), not a process group.
     const child = spawn(processPlan.executable, processPlan.args, { cwd: processPlan.cwd, env: processPlan.env, shell: false, ...(windows ? { windowsHide: true } : { detached: true }), stdio: ["pipe", "pipe", "pipe"] });
     let finished = false, terminating = false, bytes = 0;
     const limit = options.maxOutputBytes ?? 16_777_216, grace = options.terminationGraceMs ?? 500;
     const buffers = { stdout: "", stderr: "" }, decoders = { stdout: new StringDecoder("utf8"), stderr: new StringDecoder("utf8") };
+    const protocol = connect && new TextDecoder("utf-8", { fatal: true });
     let killTimer: NodeJS.Timeout | undefined, closeTimer: NodeJS.Timeout | undefined;
     const signalGroup = (signal: NodeJS.Signals): void => {
       if (!child.pid) return;
@@ -62,19 +71,29 @@ export async function runProcess(processPlan: ProcessPlan, options: ProcessOptio
     };
     let unregister = (): void => {};
     const line = (stream: "stdout" | "stderr", value: string): void => {
+      // An interactive child must finish its frames before exiting. Never
+      // discard trailing, unparsed stdout and accept a prior terminal event.
+      if (connect && stream === "stdout" && live.signal.aborted && value.trim()) {
+        result.error ??= "Incomplete interactive agent stream";
+        return;
+      }
       try { options.onLine?.(stream, value); } catch { result.error ??= "Process output consumer failed"; terminate(); }
     };
     const finish = (): void => {
-      if (finished) return; finished = true;
+      if (finished) return; finished = true; live.abort();
       clearTimeout(timer); if (killTimer) clearTimeout(killTimer); if (closeTimer) clearTimeout(closeTimer);
       options.signal?.removeEventListener("abort", abort);
       signalGroup("SIGKILL"); unregister();
-      for (const stream of ["stdout", "stderr"] as const) { buffers[stream] += decoders[stream].end(); if (buffers[stream]) line(stream, buffers[stream]); }
+      for (const stream of ["stdout", "stderr"] as const) {
+        try { buffers[stream] += protocol && stream === "stdout" ? protocol.decode() : decoders[stream].end(); }
+        catch { result.error ??= "Invalid interactive agent encoding"; }
+        if (buffers[stream]) line(stream, buffers[stream]);
+      }
       child.stdin.destroy(); child.stdout.destroy(); child.stderr.destroy();
       resolve(result);
     };
     const terminate = (): void => {
-      if (finished || terminating) return; terminating = true; signalGroup("SIGTERM");
+      if (finished || terminating) return; terminating = true; live.abort(); signalGroup("SIGTERM");
       killTimer = setTimeout(() => signalGroup("SIGKILL"), grace);
       closeTimer = setTimeout(finish, grace + 500);
     };
@@ -83,7 +102,12 @@ export async function runProcess(processPlan: ProcessPlan, options: ProcessOptio
     const capture = (stream: "stdout" | "stderr", chunk: Buffer): void => {
       const remaining = Math.max(0, limit - bytes); bytes += chunk.length;
       if (remaining) {
-        const value = decoders[stream].write(chunk.subarray(0, remaining)); result[stream] += value; buffers[stream] += value;
+        const part = chunk.subarray(0, remaining);
+        let value: string;
+        try { value = protocol && stream === "stdout" ? protocol.decode(part, { stream: true }) : decoders[stream].write(part); }
+        catch { result.error ??= "Invalid interactive agent encoding"; terminate(); return; }
+        if (!connect) result[stream] += value;
+        buffers[stream] += value;
         let index: number;
         while ((index = buffers[stream].indexOf("\n")) >= 0) { const value = buffers[stream].slice(0, index).replace(/\r$/u, ""); buffers[stream] = buffers[stream].slice(index + 1); line(stream, value); }
       }
@@ -93,7 +117,7 @@ export async function runProcess(processPlan: ProcessPlan, options: ProcessOptio
     child.stdin.on("error", (cause: NodeJS.ErrnoException) => { if (cause.code !== "EPIPE" && cause.code !== "ERR_STREAM_DESTROYED") result.error ??= "Failed to write agent input"; });
     child.on("error", cause => { result.error ??= `Cannot start executable (${(cause as NodeJS.ErrnoException).code ?? "unknown"})`; finish(); });
     child.on("exit", (code, signal) => {
-      result.exitCode = code; result.signal = signal;
+      result.exitCode = code; result.signal = signal; live.abort();
       // A descendant may keep the pipes open after its parent exits.
       signalGroup("SIGTERM"); if (!closeTimer) closeTimer = setTimeout(finish, grace + 500);
     });
@@ -101,6 +125,19 @@ export async function runProcess(processPlan: ProcessPlan, options: ProcessOptio
     if (child.pid) unregister = register(child.pid, () => signalGroup("SIGKILL"));
     options.signal?.addEventListener("abort", abort, { once: true });
     if (options.signal?.aborted) abort();
-    child.stdin.end(processPlan.stdin);
+    if (!connect) child.stdin.end(processPlan.stdin);
+    else if (!terminating && child.pid) {
+      const fail = () => { result.error ??= "Interactive agent protocol failed"; terminate(); };
+      try {
+        connect({
+          signal: live.signal, fail,
+          send(value) {
+            if (live.signal.aborted || child.stdin.writableEnded) throw new Error("Agent input closed");
+            child.stdin.write(JSON.stringify(value) + "\n");
+          },
+          end() { child.stdin.end(); },
+        });
+      } catch { fail(); }
+    }
   });
 }

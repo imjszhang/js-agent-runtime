@@ -3,7 +3,9 @@ import { access, lstat, mkdir, realpath, rm, writeFile } from "node:fs/promises"
 import path from "node:path";
 import { withMcpNoProxy } from "./mcp.js";
 import { assertPlan, getAdapter, RUNTIME_VERSION } from "./plan.js";
-import { baseEnvironment, runProcess } from "./process.js";
+import { parseToolJson } from "./tool-json.js";
+import { interactive, toolPort } from "./tool-stdio.js";
+import { baseEnvironment, runProcess, runStdioProcess } from "./process.js";
 import { createRedactor } from "./redaction.js";
 import { absolute, envName, overlaps } from "./validation.js";
 import { builtInIds, metadataProcess, processSucceeded, assertCompatibleVersion, loginVerdict } from "./metadata.js";
@@ -133,14 +135,22 @@ export async function run(input: ExecutionPlan, options: RunOptions = {}): Promi
       const remaining = request.timeoutMs - (Date.now() - started);
       if (remaining <= 0) { result.status = "timed_out"; result.error = "Task deadline exceeded before process start"; }
       else {
-        const processResult = await runProcess({ ...execution.process, env: processEnv }, {
+        const driver = request.strictTools && interactive(parser) ? parser : undefined;
+        const credential = execution.mcpCredentials?.[0];
+        const token = driver && credential ? processEnv[credential.envVar] : undefined;
+        if (driver && credential) delete processEnv[credential.envVar];
+        if (driver && !token) throw new Error("Missing local tool credential");
+        const processResult = await runStdioProcess({ ...execution.process, env: processEnv }, {
           signal: controller.signal, timeoutMs: remaining, maxOutputBytes: request.maxOutputBytes,
           // These CLIs grant managed shells three seconds to close on SIGTERM.
           terminationGraceMs: request.terminationGraceMs ?? (["deepseek-harness", "opencode", "cursor-agent", "antigravity", "pi"].includes(adapter.id) ? 4000 : undefined),
           onLine: (stream, line) => {
-            if (logDir) appendFileSync(path.join(logDir, `${stream}.log`), redactor.text(line) + "\n", { mode: 0o600 });
+            // Interactive replies may carry account metadata. Only its parser's
+            // deliberately projected events may leave the protocol boundary.
+            if (logDir && !driver) appendFileSync(path.join(logDir, `${stream}.log`), redactor.text(line) + "\n", { mode: 0o600 });
             if (!line.trim()) return;
             if (stream === "stderr") {
+              if (driver) return;
               emit("diagnostic", { stream, text: line });
               // DSH treats custom plugin activation failures as optional. An
               // explicitly requested runtime MCP entry must fail this run.
@@ -151,10 +161,18 @@ export async function run(input: ExecutionPlan, options: RunOptions = {}): Promi
               }
               return;
             }
-            try { for (const event of parser.push(JSON.parse(line))) emit(event.type, event.data); }
-            catch { parseError ??= "Agent emitted malformed or unsupported JSON events"; emit("raw", { text: line }); }
+            try { for (const event of parser.push(driver ? parseToolJson(line) : JSON.parse(line))) emit(event.type, event.data); }
+            catch {
+              parseError ??= "Agent emitted malformed or unsupported JSON events";
+              if (driver) throw new Error(parseError);
+              emit("raw", { text: line });
+            }
           },
-        });
+        }, driver ? channel => driver.connect(toolPort(channel, request.mcpServers![0]!, token!,
+          data => emit("raw", data), async () => {
+            await callbackQueue;
+            controller.signal.throwIfAborted();
+          }), execution.runtimeVersion) : undefined);
         let parsed = parser.finish();
         let inspectionTimedOut = false, inspectionCancelled = false, inspectionVerified = false;
         if (adapter.id === "opencode" && processSucceeded(processResult) && !parseError && parsed.sessionId && !controller.signal.aborted) {

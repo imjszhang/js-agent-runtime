@@ -30,7 +30,7 @@ export async function probe(input: ExecutionPlan, options: ProbeOptions = {}): P
       return runProcess({ ...command, env }, { timeoutMs: remaining, maxOutputBytes: 32_768, terminationGraceMs: 200, signal: options.signal });
     };
     // Login interpretation for these CLIs depends on a known native format.
-    const versionRequired = options.checkExecutable || (options.checkLogin && (execution.adapter.id === "cursor-agent" || execution.request.target.backend.auth === "claude-subscription"));
+    const versionRequired = options.checkExecutable || (options.checkLogin && (execution.request.strictTools || execution.adapter.id === "cursor-agent" || execution.request.target.backend.auth === "claude-subscription"));
     let versionPassed = true;
     if (versionRequired) {
       const args = getAdapter(execution.adapter.id).probeArgs;

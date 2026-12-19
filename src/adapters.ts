@@ -1,3 +1,6 @@
+import { createCodexApp } from "./codex-app.js";
+import { CODEX_PROVIDER, codexStrictTools } from "./codex-tools.js";
+import { claudeStrictTools } from "./claude-tools.js";
 import path from "node:path";
 import { homedir } from "node:os";
 import { createParser } from "./parsers.js";
@@ -34,7 +37,8 @@ function codexPlan(request: RunRequest, stateDir: string): AdapterPlan {
     [`projects.${JSON.stringify(request.workspace)}.trust_level`]: "untrusted",
   };
   if (b.auth === "chatgpt") {
-    Object.assign(config, nativeCodexProviderConfig("js_agent_runtime_chatgpt"), {
+    Object.assign(config, nativeCodexProviderConfig(CODEX_PROVIDER));
+    if (!request.strictTools) Object.assign(config, {
       default_permissions: "js_agent_runtime",
       "permissions.js_agent_runtime.extends": request.target.harness.permission === "workspace-write" ? ":workspace" : ":read-only",
     });
@@ -45,6 +49,25 @@ function codexPlan(request: RunRequest, stateDir: string): AdapterPlan {
     "model_providers.js_agent_runtime.wire_api": "responses", "model_providers.js_agent_runtime.requires_openai_auth": false,
   });
   if (b.reasoningEffort !== undefined) config.model_reasoning_effort = b.reasoningEffort;
+  if (request.strictTools) {
+    // One isolated App Server thread. Register no MCP servers inside the CLI.
+    // Its host translates validated dynamic calls to the one declared endpoint.
+    Object.assign(config, {
+      // The CLI otherwise shortens the tool text before the next model
+      // request, even when item/completed still echoes the original. The
+      // process byte budget is a conservative upper bound on text tokens.
+      tool_output_token_limit: request.maxOutputBytes ?? 16_777_216,
+      "features.shell_tool": false, "features.view_image": false, "features.multi_agent": false,
+      "features.multi_agent_v2": false, "features.step_model_switching": false,
+      "features.tool_suggest": false, "features.sleep_tool": false,
+      "otel.log_user_prompt": false, "otel.exporter": "none",
+      [`model_providers.${CODEX_PROVIDER}.request_max_retries`]: 0,
+      [`model_providers.${CODEX_PROVIDER}.stream_max_retries`]: 0,
+    });
+    const args = ["--no-daemon", "app-server", "--listen", "stdio://",
+      ...Object.entries(config).flatMap(([key, value]) => ["-c", key + "=" + JSON.stringify(value)])];
+    return { files: [], process: { executable: request.target.harness.executable, args, cwd: request.workspace, stdin: request.prompt, env } };
+  }
   for (const [index, server] of (request.mcpServers ?? []).entries()) {
     const prefix = `mcp_servers.${server.name}`;
     Object.assign(config, { [`${prefix}.url`]: server.url, [`${prefix}.bearer_token_env_var`]: mcpTokenEnv(index),
@@ -114,11 +137,13 @@ function claudePlan(request: RunRequest, stateDir: string): AdapterPlan {
   };
 }
 export const builtInAdapters: Adapter[] = [
-  deepseekAdapter,
+  { ...deepseekAdapter, mcp: {} },
   opencodeAdapter,
   cursorAdapter,
   antigravityAdapter,
   piAdapter,
-  { id: "codex", version: "3", validate: target => { validateBackend(target); }, plan: (request, c) => codexPlan(request, c.stateDir), createParser: () => createParser("codex"), probeArgs: ["--version"] },
-  { id: "claude-code", version: "3", validate: target => { validateBackend(target); }, plan: (request, c) => claudePlan(request, c.stateDir), createParser: () => createParser("claude-code"), probeArgs: ["--version"] },
+  { id: "codex", version: "3", mcp: { strict: codexStrictTools }, validate: target => { validateBackend(target); },
+    plan: (request, c) => codexPlan(request, c.stateDir),
+    createParser: request => request?.strictTools ? createCodexApp(request) : createParser("codex"), probeArgs: ["--version"] },
+  { id: "claude-code", version: "3", mcp: { strict: claudeStrictTools }, validate: target => { validateBackend(target); }, plan: (request, c) => claudePlan(request, c.stateDir), createParser: () => createParser("claude-code"), probeArgs: ["--version"] },
 ];

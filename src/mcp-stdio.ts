@@ -4,6 +4,9 @@ import { createRedactor } from "./redaction.js";
 
 type Rpc = { jsonrpc: "2.0"; id?: string | number; method?: string; params?: Record<string, unknown>; result?: any; error?: unknown };
 type BridgeConfig = { url: string; tokenEnv: string; enabledTools?: string[] };
+export type McpTransport = (url: string, options: {
+  method: string; headers: Record<string, string>; body?: string; signal: AbortSignal; redirect: "error";
+}) => Promise<Response>;
 const MAX_BYTES = 16 * 1024 * 1024;
 const TIMEOUT = 390_000;
 
@@ -25,7 +28,8 @@ export class McpHttpBridge {
   private active = new Map<string | number, AbortController>();
   private ready: Promise<unknown> = Promise.resolve();
   private redactor: ReturnType<typeof createRedactor>;
-  constructor(private config: BridgeConfig, private token: string) { this.redactor = createRedactor([token]); }
+  constructor(private config: Omit<BridgeConfig, "tokenEnv">, private token: string,
+              private transport: McpTransport = fetch) { this.redactor = createRedactor([token]); }
   private sanitize(value: any, depth = 0): any {
     if (depth > 64) return "[TRUNCATED]";
     if (typeof value === "string") return this.redactor.text(value);
@@ -41,7 +45,7 @@ export class McpHttpBridge {
       ...(this.session ? { "Mcp-Session-Id": this.session } : {}), ...(this.protocol ? { "MCP-Protocol-Version": this.protocol } : {}) };
   }
   private async post(message: Rpc, signal: AbortSignal): Promise<Rpc | undefined> {
-    const response = await fetch(this.config.url, { method: "POST", headers: this.headers(), body: JSON.stringify(message), redirect: "error", signal });
+    const response = await this.transport(this.config.url, { method: "POST", headers: this.headers(), body: JSON.stringify(message), redirect: "error", signal });
     if (!response.ok) { await response.body?.cancel(); throw new Error("MCP upstream request failed"); }
     if (message.method === "initialize") this.session = response.headers.get("mcp-session-id") ?? undefined;
     if (message.id === undefined || response.status === 202 || response.status === 204) { await response.body?.cancel(); return; }
@@ -141,7 +145,7 @@ export class McpHttpBridge {
   }
   async close(): Promise<void> {
     for (const request of this.active.values()) request.abort();
-    if (this.session) await fetch(this.config.url, { method: "DELETE", headers: this.headers(), redirect: "error", signal: AbortSignal.timeout(2000) }).then(r => r.body?.cancel()).catch(() => {});
+    if (this.session) await this.transport(this.config.url, { method: "DELETE", headers: this.headers(), redirect: "error", signal: AbortSignal.timeout(2000) }).then(r => r.body?.cancel()).catch(() => {});
     this.session = undefined; this.token = "";
   }
 }

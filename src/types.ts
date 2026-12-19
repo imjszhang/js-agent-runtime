@@ -61,6 +61,27 @@ export type OutputParser = {
   push(value: unknown): Array<{ type: EventType; data: unknown }>;
   finish(): ParsedOutput;
 };
+/** Evidence produced by a strict adapter after checking its native session and provider. */
+export type NativeToolCall =
+  | { phase: "started"; id: string; name: string; argsHash: string }
+  | { phase: "completed"; id: string; name?: string; argsHash?: string; outputHash: string };
+export type ToolObservation = NativeToolCall | { phase: "init"; session: string } |
+  { phase: "discovery" | "retry" | "terminal" };
+
+export type StrictToolAdapter = {
+  contract: 1;
+  command: string;
+  nativeAuth: string;
+  isPinnedModel?(model: string): boolean;
+  acceptsServer?(name: string): boolean;
+  /** Check native identity, model, workspace, session, tool origin and result encoding. */
+  decode(request: RunRequest, event: Pick<RuntimeEvent, "type" | "data">, session?: string): ToolObservation[];
+};
+export type McpAdapter = {
+  validate?(target: Target): void;
+  strict?: StrictToolAdapter;
+};
+
 /** Registration is a trusted-code operation. Adapter output is checked before execution. */
 export type Adapter = {
   id: string; version: string;
@@ -68,6 +89,8 @@ export type Adapter = {
   plan(request: RunRequest, context: { stateDir: string }): AdapterPlan;
   createParser(request?: RunRequest): OutputParser;
   probeArgs?: string[];
+  /** Extensions require a separate trustedMcp opt-in at registration. */
+  mcp?: McpAdapter;
 };
 export type RunStatus = "completed" | "failed" | "cancelled" | "timed_out";
 export type RunResult = {

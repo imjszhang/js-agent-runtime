@@ -1,25 +1,15 @@
 import path from "node:path";
 import { tmpdir } from "node:os";
 import { assertToolPolicy } from "./tool-policy.js";
-import { builtInAdapters } from "./adapters.js";
+import { getAdapter } from "./registry.js";
+import { validateRequest } from "./request.js";
 import { hashObject } from "./snapshot.js";
 import { mcpCredentials } from "./mcp.js";
-import { absolute, envName, keys, name, nativeExecutable, overlaps, record, text, validateRequest } from "./validation.js";
-import type { Adapter, AdapterPlan, ExecutionPlan, RunRequest } from "./types.js";
+import { absolute, envName, keys, nativeExecutable, overlaps, record } from "./validation.js";
+import type { AdapterPlan, ExecutionPlan, RunRequest } from "./types.js";
 
-export const RUNTIME_VERSION = "0.5.0";
-const adapters = new Map(builtInAdapters.map(a => [a.id, a]));
-export function registerAdapter(adapter: Adapter): () => void {
-  name(adapter.id, "adapter.id"); text(adapter.version, "adapter.version");
-  if (adapters.has(adapter.id)) throw new Error(`Adapter already registered: ${adapter.id}`);
-  if (typeof adapter.validate !== "function" || typeof adapter.plan !== "function" || typeof adapter.createParser !== "function") throw new Error("Adapter must implement validate, plan and createParser");
-  adapters.set(adapter.id, adapter);
-  return () => { if (adapters.get(adapter.id) === adapter) adapters.delete(adapter.id); };
-}
-export function getAdapter(id: string): Adapter {
-  const adapter = adapters.get(id); if (!adapter) throw new Error(`Unknown adapter: ${id}`); return adapter;
-}
-export function listAdapters(): Array<{ id: string; version: string }> { return [...adapters.values()].map(({ id, version }) => ({ id, version })); }
+export { getAdapter, registerAdapter, listAdapters } from "./registry.js";
+export const RUNTIME_VERSION = "0.5.1";
 function validateAdapterPlan(p: AdapterPlan, request: RunRequest, state: string): void {
   const raw = record(p, "adapter plan"); keys(raw, ["process", "files", "credential", "mcpCredentials"], "adapter plan");
   const proc = record(p.process, "process"); keys(proc, ["executable", "args", "cwd", "stdin", "env"], "process");
@@ -45,11 +35,15 @@ function validateAdapterPlan(p: AdapterPlan, request: RunRequest, state: string)
 /** Synchronous, serializable and side-effect free: does not inspect auth or disk. */
 export function plan(value: RunRequest): ExecutionPlan {
   const request = validateRequest(value), adapter = getAdapter(request.target.harness.adapter);
-  adapter.validate(request.target);
+  adapter.validate(structuredClone(request.target));
   if (request.strictTools) assertToolPolicy(request);
   const stateDir = request.stateDir ?? path.join(tmpdir(), "js-agent-runtime", `${request.runId}-${hashObject(request.workspace).slice(0, 12)}`);
   if (overlaps(stateDir, request.workspace)) throw new Error("stateDir must not overlap workspace");
-  const planned = { ...adapter.plan(request, { stateDir }), ...(request.mcpServers?.length ? { mcpCredentials: mcpCredentials(request) } : {}) };
+  // Keep the authorized request separate from mutable adapter inputs.
+  const output = { ...adapter.plan(structuredClone(request), { stateDir }) };
+  if (output.mcpCredentials !== undefined) throw new Error("MCP credentials must come from explicit servers");
+  if (request.strictTools && output.credential !== undefined) throw new Error("Strict tools require native login without API credentials");
+  const planned = { ...output, ...(request.mcpServers?.length ? { mcpCredentials: mcpCredentials(request) } : {}) };
   validateAdapterPlan(planned, request, stateDir);
   const body = { schemaVersion: 1 as const, runtimeVersion: RUNTIME_VERSION, adapter: { id: adapter.id, version: adapter.version }, request, stateDir, ...planned };
   return { ...body, planHash: hashObject(body) };

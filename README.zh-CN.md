@@ -200,11 +200,54 @@ Cursor 通过 Node 的 `os.homedir()` 查找 MCP 注册文件，仅设置 `CURSO
 
 ### 严格的本机工具会话
 
-请求显式指定 `strictTools: true`。先检查 `strictToolCapabilities(target).supported`，再用同一配置规划并探测程序和原生登录。只接受一个回环地址、明确的工具名单、只读工作区、原生登录和固定模型。CLI 工具名单排除内置工具。当前解析 Cursor Agent 和 Claude Code 订阅版，后者仅做过离线样本验证。其他适配器即使能连接普通 MCP 也会拒绝此模式。CLI 权限不能替代系统隔离。
+用 `runToolSession` 为固定模型启动一个临时鉴权 HTTP 端点。可直接运行[离线库存示例](examples/inventory/README.md)，先执行 `npm run build`，再执行 `node examples/inventory/offline.mjs`。示例模拟原生事件，实际发起本机 HTTP 请求，无需账号或 CLI。
 
-每段创建一次 `createToolSession(plan, {signal, onReceipt, onTrace})`，把返回的 `event` 和 `signal` 交给 `run`。本机服务完成鉴权后在读请求体前调用 `session.capture()`。校验协议后等待 `session.invoke(ticket, name, args, id, (nativeSession, signal) => handle(...))`，将原返回值的 JSON 作为唯一文本块发送。事件流不能等待应用回调。用 `session.reject()` 拒绝已认证的异常操作。结束时检查 `session.finish(result)`，关闭端点、等待执行中的回调退出，最终调用 `session.close()`。
+```js
+import { runToolSession } from 'js-agent-runtime';
 
-同步回执钩子分别用于执行前持久化准入、回复前持久化本机结果、原生完成核实后记录关联。前一结果已生成时最多等候一条已声明的下一请求，匹配前不执行。默认从本机结果起等 15 秒，可用 `completionTimeoutMs` 设置 1 至 120000 毫秒。冲突、取消或超时关闭入口。`ToolSessionError` 和诊断只含固定分类、摘要及相对毫秒数。重试提示不能用于认定故障原因或允许重放。原始事件可能包含私人内容，敏感任务不要开启原始日志。
+const { sessionId, names } = await runToolSession(
+  { runId, workspace, target, prompt, timeoutMs },
+  { serverName: 'inventory', tools, handle, signal, onReceipt, onExpired }
+);
+```
+
+应用提供空工作区、只读权限、原生登录、固定模型和工具目录。每个工具声明名称及对象输入结构。Runtime 负责唯一的本机端点、精确工具名单、临时令牌、运行和计划身份、原生完成校验、取消及清理。应用在 `handle(name, args, sessionId, signal)` 内检查业务参数和权限，返回 JSON 值并核实业务效果。可选第三个参数仅用于注入可信执行器，拥有与 `run` 相同的凭据解析权限。
+
+- `onReceipt` 在执行前收到 `admitted`，回复前收到 `returned`，原生完成匹配后收到 `link`。`onExpired` 独立接收 `{ phase: 'expired', nativeIdHash, returnedMs, ms, traceN }`，无需订阅诊断。持久化必须同步完成。抛错或返回 Promise 等待处理对象会停止会话。
+- 本机返回后最多允许下一条已声明的请求等待，核实前一条原生完成后才能执行。`completionTimeoutMs` 默认 15000，范围 1 至 120000 毫秒。从本机返回时刻起算，重放不延时。冲突、到期或取消会关闭入口并等待已准入的回调结束。Runtime 不重试或回滚业务动作。
+- `validToolDetail` 与 `validToolTrace` 校验 v1 诊断类别、摘要和相对时间。错误仅附最近 24 条，完整轨迹用第二参数 `true` 并从 1 开始。诊断不能授权重放或恢复，敏感请求勿记录原始事件。
+
+需要自定义接入时，可单独用 `openToolEndpoint` 处理传输，也可用 `createToolSession(plan, options)` 对接自有服务。端点仅绑定 IPv4 回环地址，串行处理调用，请求体上限默认 1 MiB。可设置 `maxBodyBytes` 和 `integersOnly`。底层会话要求计划显式声明 `strictTools: true` 和一个本机服务。将 `session.event` 和 `session.signal` 传给 `run`，在请求头鉴权后、读取正文前获取 `session.capture()`，验证协议后调用 `session.invoke(ticket, name, args, rpcId, handle)`，将结果原样序列化为一个文本块。已鉴权的操作违规时调用 `session.reject()`，结束时校验 `session.finish(result)` 并始终关闭两个资源。兼容 v1 精简事件。设置 `requireRunIdentity: true` 可与高层接口一样强制核对运行编号、结果计划摘要和原生结束事件。
+
+#### 适配器支持范围
+
+`strictToolCapabilities(target)` 只判断静态能力，平台、程序和登录由 `plan`、`probe` 另行检查。CLI 权限不能替代系统隔离。
+
+| 内置适配器 | 显式 MCP | 严格 v1 及待补证据 |
+| --- | --- | --- |
+| Cursor Agent | 支持 | macOS 和 Windows 原生登录，Windows 需显式允许使用当前用户主目录。模型别名由适配器校验。 |
+| Claude Code | 支持 | 订阅登录，仅离线样本验证。默认登录隔离要求 macOS，Linux 需单独指定 `claudeConfigDir`，Windows 无此 MCP 路径。 |
+| Codex | 支持 | ChatGPT 原生登录、固定模型。严格 v1 限定 CLI `0.179.0-alpha.5.1` 的隔离 App Server 协议。macOS 上使用原生 CLI 离线验证，登录和模型服务由测试模拟。 |
+| DeepSeek Harness | 支持 | 未开放。无头 API 密钥路径缺少原生登录证明，默认内置工具和事件截断也不满足严格契约。 |
+| OpenCode V2、Antigravity CLI、Pi | 未支持 | 当前 Runtime 没有显式 MCP 路径。 |
+
+扩展须声明 `adapter.mcp`，宿主还需显式授予 `registerAdapter(adapter, { trustedMcp: true })`。严格模式另需 `mcp.strict` 的契约版本 1、原生登录方式、经核准的命令和解码器。放行前必须核实工作区、模型、会话、工具来源、参数及精确返回，排除内置工具并验证冲突样本。包内 JSON Schema 描述内置适配器，扩展注册属于进程内可信代码操作。
+
+#### Codex 与 DeepSeek 验证范围
+
+Codex 目标示例为 `{ name: 'local', harness: { adapter: 'codex', executable: 'codex', permission: 'read-only' }, backend: { auth: 'chatgpt', model: 'gpt-5.4' } }`。普通调用沿用 `exec --json`。严格模式先核验 CLI 版本和登录，再通过 `account/read` 确认账户类型。开始前核对固定模型、提供方、工作区、空历史、只读沙箱和 `isolatedDynamicTools` 标志。每次只允许一个全新的临时线程和一个根回合。版本不符、模型改道、请求审批或出现其他工具都会停止。调用方需信任本机 CLI 及登录目录。
+
+宿主将指定工具注册为动态函数，自己保管令牌并直连本机端点。原生开始事件与调用请求的标识和参数一致才可派发，随后逐字节核对单段成功回显与本地返回。观察者只收到校验过的必要字段，原始 App Server 标准输出和错误流不写入日志。回显能证明 CLI 收到了结果，业务方仍须核实写入效果。
+
+可从源码目录运行以下离线检查。测试使用临时目录和本机模拟服务。
+
+```sh
+JS_AGENT_RUNTIME_CODEX_EXECUTABLE=/absolute/path/to/codex npm run test:codex-tools-native
+JS_AGENT_RUNTIME_DSH_EXECUTABLE=/absolute/path/to/dsh npm run test:deepseek-tools-native
+```
+
+Codex 测试模拟登录和 Responses 服务，检查实际工具清单，并将最大 96 KiB 的本地返回与下一次模型请求对照。DSH `0.3.0-rc.2` 的无头配置关闭原生账户组件。标准 JSON 在 8,192 字符处截短长字符串，大参数可能整体缺失。默认转存还会改写发给模型的文本。**仅测试配置**关闭了内置工具及转存，并在截断前采集原生事件摘要。开放严格模式仍须具备可验证的原生登录、强制工具隔离，并由可信适配器按顺序核对完整参数、返回、模型和会话。
+
 
 ### Windows
 
@@ -250,7 +293,7 @@ CLI 元数据已针对 Codex `0.163.0-alpha.10.2` 和 Claude Code `2.1.296` 检�
 
 ## 扩展与快照
 
-`registerAdapter({ id, version, validate, plan, createParser, probeArgs? })` 注册一个受信任的进程内适配器，并返回注销函数。内置适配器不能被覆盖。扩展自行校验其后端；进程计划仍必须保留请求中的工作区／提示词，生成文件也必须位于临时状态目录内。适配器代码是受信任的可执行代码，不能把用户提供的 JSON 当作适配器。执行期间，`createParser(request?)` 会收到工作目录已经解析的请求，现有零参数解析器仍兼容。自定义适配器不继承内置的版本／登录检查。导出的 `runProcess` 可用于简单的旧系统桥接，不包含业务专有的持久化或评分逻辑。
+`registerAdapter({ id, version, validate, plan, createParser, probeArgs?, mcp? })` 注册一个受信任的进程内适配器，并返回注销函数。内置适配器不能被覆盖。扩展自行校验其后端；进程计划仍必须保留请求中的工作区／提示词，生成文件也必须位于临时状态目录内。适配器代码是受信任的可执行代码，不能把用户提供的 JSON 当作适配器。执行期间，`createParser(request?)` 会收到工作目录已经解析的请求，现有零参数解析器仍兼容。自定义适配器不继承内置的版本／登录检查。导出的 `runProcess` 可用于简单的旧系统桥接，不包含业务专有的持久化或评分逻辑。
 
 `snapshotDirectory(root, { exclude?, maxFiles?, maxBytes? })` 返回确定性的文件／哈希／大小／权限清单。它拒绝符号链接和特殊文件，并跳过 `.git`、`node_modules` 和 `.env*`。这是通用的本地文件清单，不是产物验收。`sha256`、`hashObject` 和 `stableStringify` 可用于生成冻结输入清单。
 

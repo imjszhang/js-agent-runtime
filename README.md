@@ -200,11 +200,54 @@ Cursor locates MCP registrations via Node's `os.homedir()`, independently of `CU
 
 ### Strict local tool sessions
 
-Opt in with `strictTools: true` in a request. Check `strictToolCapabilities(target).supported`, then plan and probe with executable and login checks. This contract requires one literal loopback server, an explicit tool list, a read-only workspace, native login and a pinned model. It removes built-in tools from the CLI allowlist. Cursor Agent and Claude Code subscription streams have decoders. Claude Code has offline fixture coverage only. Other adapters reject this mode even if they support regular MCP. CLI permissions are not an OS security boundary.
+Use `runToolSession` to run a pinned agent with one temporary, authenticated HTTP endpoint. The [offline inventory example](examples/inventory/README.md) exercises this API with simulated Codex, Claude Code and Cursor Agent events on supported platforms. After `npm run build`, run `node examples/inventory/offline.mjs`. The example needs no account or CLI.
 
-Call `createToolSession(plan, {signal, onReceipt, onTrace})` once. Pass its `event` callback and `signal` to `run`. Authenticate each incoming HTTP request and capture `session.capture()` at headers. For each validated tool RPC, await `session.invoke(ticket, name, args, id, (nativeSession, signal) => handle(...))` and send exactly the JSON string of that result as one text block. Keep native event processing independent from the application callback. Call `session.reject()` for invalid authenticated operations. Check `session.finish(result)`, close the listener, drain outstanding work and always call `session.close()` in cleanup.
+```js
+import { runToolSession } from 'js-agent-runtime';
 
-The synchronous receipt hook must persist each admission before execution, each local return before reply, and each verified native link independently. One announced next RPC can wait behind a returned result. It cannot execute until the native completion matches. The default completion deadline is 15 seconds from local return (`completionTimeoutMs`, 1–120000). Conflicts, cancellation or expiry close the gate. `ToolSessionError` and trace points expose bounded categories, digests and relative milliseconds. A retry indication is observational only. Never use diagnostics as permission to replay. The underlying raw event stream can contain private data. Keep logging disabled for sensitive requests.
+const { sessionId, names } = await runToolSession(
+  { runId, workspace, target, prompt, timeoutMs },
+  { serverName: 'inventory', tools, handle, signal, onReceipt, onExpired }
+);
+```
+
+Supply a fresh workspace, a read-only target with native login and a fixed model, and a catalog of named tools with object input schemas. The runtime owns the single server, exact tool list, ephemeral bearer reference, run and plan binding, native completion checks, cancellation and cleanup. The application validates business arguments and permissions in `handle(name, args, sessionId, signal)`, returns a JSON value and verifies its effects. Never expose credentials or private records to the agent. The optional third argument replaces `run` with a trusted executor for testing and has access to the credential resolver.
+
+- `onReceipt` observes `admitted` before execution, `returned` before replying and `link` after the native response matches. `onExpired` independently receives `{ phase: 'expired', nativeIdHash, returnedMs, ms, traceN }` even without a trace listener. Persist these facts synchronously. Throwing or returning a thenable stops the session.
+- One announced request may wait after the previous local return. It cannot execute until that return is verified. The deadline starts at local return and defaults to 15 seconds (`completionTimeoutMs`, 1–120000). Replays never extend it. Conflicts, expiry and cancellation close admission. The runtime waits for admitted callbacks to settle. It never retries or rolls back business actions.
+- `validToolDetail` and `validToolTrace` validate the v1 diagnostic vocabulary, digests and relative times. Error traces contain up to 24 points. Pass `true` for a full trace starting at 1. Diagnostics grant no authority to retry or resume. Keep raw events and sensitive inputs out of logs.
+
+For a custom integration use `openToolEndpoint` for transport alone or `createToolSession(plan, options)` with your own transport. The endpoint binds IPv4 loopback, serializes calls and limits requests to 1 MiB by default. Set `maxBodyBytes` and `integersOnly` for stricter input policies. For the low-level session, plan with `strictTools: true` and one explicit loopback server. Pass `session.event` and `session.signal` to `run`. Capture `session.capture()` after authentication at headers, then call `session.invoke(ticket, name, args, rpcId, handle)` and send the JSON result as one text block. Call `session.reject()` on invalid authenticated operations, check `session.finish(result)` and always close both resources. Compact v1 events remain supported. Set `requireRunIdentity: true` to require run IDs, result plan hash and a native terminal event, as the high-level API does.
+
+#### Adapter support
+
+`strictToolCapabilities(target)` describes static support. Use `plan` and `probe` to check platform, executable and login. CLI restrictions provide no OS sandbox guarantee.
+
+| Built-in adapter | Explicit MCP | Strict v1 and remaining work |
+| --- | --- | --- |
+| Cursor Agent | Yes | Native login on macOS or Windows with explicit home opt-in on Windows. Model aliases are checked by the adapter. |
+| Claude Code | Yes | Subscription login. Offline fixtures only. Default login isolation requires macOS. Linux needs a separate `claudeConfigDir`. Windows MCP is unavailable. |
+| Codex | Yes | ChatGPT login and a fixed model. Strict v1 requires the isolated App Server protocol in CLI `0.179.0-alpha.5.1`. Native CLI tested offline on macOS with simulated login and model service. |
+| DeepSeek Harness | Yes | Disabled. The headless API-key route cannot verify native login. Default tools and truncated events also prevent strict admission. |
+| OpenCode V2, Antigravity CLI, Pi | No | No explicit MCP route in this runtime. |
+
+A trusted extension must declare `adapter.mcp` and the host must explicitly grant `registerAdapter(adapter, { trustedMcp: true })`. Strict mode additionally requires `mcp.strict` with contract 1, a native login profile, a validated command and a decoder. Verify workspace, model, session, tool origin, arguments and exact return text, restrict built-in tools and test conflicts before granting access. The packaged JSON schema describes built-ins. Registration runs trusted code in-process.
+
+#### Codex and DeepSeek verification
+
+For Codex use a target such as `{ name: 'local', harness: { adapter: 'codex', executable: 'codex', permission: 'read-only' }, backend: { auth: 'chatgpt', model: 'gpt-5.4' } }`. Ordinary runs keep using `exec --json`. Strict runs check the CLI version and login, then confirm the account with `account/read`. The fixed model, provider, workspace, empty history, read-only sandbox and `isolatedDynamicTools` flag must match before the first turn. Each run uses one fresh ephemeral thread and one root turn. Any unreviewed CLI version, model reroute, approval request or foreign tool stops the run. The native login directory and CLI remain trusted inputs.
+
+The host registers the selected tools as dynamic functions, keeps the HTTP bearer and connects directly to loopback. It matches the native start and RPC arguments before dispatch, then compares a single successful text echo against the local return. Only checked projections of the conversation reach event observers. Raw App Server stdout and stderr stay out of logs. An exact native echo proves receipt by the CLI. The application still needs to verify the effect of a write.
+
+Optional offline checks from the source checkout use disposable profiles and loopback model services.
+
+```sh
+JS_AGENT_RUNTIME_CODEX_EXECUTABLE=/absolute/path/to/codex npm run test:codex-tools-native
+JS_AGENT_RUNTIME_DSH_EXECUTABLE=/absolute/path/to/dsh npm run test:deepseek-tools-native
+```
+
+The Codex test simulates login and Responses, verifies the actual tool catalog and checks the next request against local replies up to 96 KiB. DSH `0.3.0-rc.2` disables native account components in the tested headless profile. Its standard JSON truncates long strings at 8,192 characters and can omit a large input. Default spilling can change the text sent to the model. A **test-only** profile disabled built-ins and spilling and compared hashes from pre-truncation events. Enabling strict DSH still requires verifiable native login, enforced isolation and a trusted, ordered adapter that binds the complete arguments, result, model and session before allowing further work.
+
 
 ### Windows
 
@@ -250,7 +293,7 @@ On 2026-10-19, one real host integration run using Codex adapter version 2, Code
 
 ## Extensions and snapshots
 
-`registerAdapter({ id, version, validate, plan, createParser, probeArgs? })` adds a trusted in-process adapter and returns an unregister function. Built-ins cannot be overwritten. An extension validates its own backend; its process plan still has to retain the requested workspace/prompt, and generated files must stay under temporary state. Adapter code is trusted executable code, not user-provided JSON. `createParser(request?)` receives the request with its resolved working directory during execution; existing zero-argument parsers remain compatible. Custom adapters do not inherit built-in version/login gates. `runProcess` is exported for thin legacy bridges; it has no business-specific persistence or scoring.
+`registerAdapter({ id, version, validate, plan, createParser, probeArgs?, mcp? })` adds a trusted in-process adapter and returns an unregister function. Built-ins cannot be overwritten. An extension validates its own backend; its process plan still has to retain the requested workspace/prompt, and generated files must stay under temporary state. Adapter code is trusted executable code, not user-provided JSON. `createParser(request?)` receives the request with its resolved working directory during execution; existing zero-argument parsers remain compatible. Custom adapters do not inherit built-in version/login gates. `runProcess` is exported for thin legacy bridges; it has no business-specific persistence or scoring.
 
 `snapshotDirectory(root, { exclude?, maxFiles?, maxBytes? })` returns a deterministic file/hash/size/mode inventory. It refuses symlinks and special files and skips `.git`, `node_modules` and `.env*`. This is a generic local inventory, not artifact acceptance. `sha256`, `hashObject` and `stableStringify` support frozen input manifests.
 

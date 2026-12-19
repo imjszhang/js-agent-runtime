@@ -13,22 +13,26 @@ try {
   const result = npm(['pack', '--json', '--pack-destination', temp], { encoding: 'utf8' });
   const [{ filename }] = JSON.parse(result);
   writeFileSync(join(temp, 'package.json'), JSON.stringify({ private: true, type: 'module' }));
-  npm(['install', '--ignore-scripts', '--no-audit', '--no-fund', join(temp, filename)], { cwd: temp, stdio: 'inherit' });
+  npm(['install', '--offline', '--ignore-scripts', '--no-audit', '--no-fund', join(temp, filename)], { cwd: temp, stdio: 'inherit' });
   writeFileSync(join(temp, 'smoke.mjs'), `
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import { targets } from './node_modules/js-agent-runtime/examples/inventory/simulator.mjs';
 import { plan, probe, run, listAdapters, RUNTIME_VERSION, strictToolCapabilities,
-  createToolSession, toolArgumentsHash, ToolSessionError } from 'js-agent-runtime';
+  createToolSession, runToolSession, openToolEndpoint, validToolDetail, validToolTrace, toolArgumentsHash, ToolSessionError } from 'js-agent-runtime';
 assert.equal(RUNTIME_VERSION, ${JSON.stringify(JSON.parse(readFileSync('package.json', 'utf8')).version)});
-for (const fn of [plan, probe, run, listAdapters]) assert.equal(typeof fn, 'function');
+for (const fn of [plan, probe, run, listAdapters, runToolSession, openToolEndpoint, validToolDetail, validToolTrace]) assert.equal(typeof fn, 'function');
 assert.deepEqual(listAdapters().map(adapter => adapter.id).sort(), ['antigravity', 'claude-code', 'codex', 'cursor-agent', 'deepseek-harness', 'opencode', 'pi']);
 assert.ok(JSON.parse(readFileSync(new URL(import.meta.resolve('js-agent-runtime/schema')), 'utf8')));
-const target = {name:'offline', harness:{adapter:'claude-code', executable:'claude',permission:'read-only'},
-  backend:{auth:'claude-subscription',model:'claude-sonnet-4-6'}};
+const target = targets.find(t => t.harness.adapter === 'codex');
 assert.equal(strictToolCapabilities(target).contract, 1);
+assert.equal(strictToolCapabilities({ name: 'dsh', harness: { adapter: 'deepseek-harness', permission: 'read-only', executable: 'dsh' },
+  backend: { auth: 'api-key', provider: 'test', protocol: 'anthropic-messages', apiKeyEnv: 'TEST_KEY',
+    baseURL: 'https://example.org', model: 'fixed' } }).supported, false);
 const execution = plan({runId:'smoke',workspace:process.cwd(),prompt:'offline',timeoutMs:1000,
   target,strictTools:true,mcpServers:[{name:'local',url:'http://127.0.0.1:1/mcp',
     bearerTokenRef:'LOCAL_TOOL',enabledTools:['sample']}]});
+assert.ok(execution.process.args.includes('app-server'));
 const session = createToolSession(execution);
 assert.equal(session.capture(), null);
 assert.equal(toolArgumentsHash({a:1,b:2}),toolArgumentsHash({b:2,a:1}));
@@ -37,14 +41,30 @@ assert.ok(session.error instanceof ToolSessionError);
 assert.ok(session.signal.aborted);
 console.log('Installed tarball imports, strict tool session and schema export passed');
 `);
-  execFileSync('node', ['smoke.mjs'], { cwd: temp, stdio: 'inherit' });
+  execFileSync(process.execPath, ['smoke.mjs'], { cwd: temp, stdio: 'inherit' });
+  execFileSync(process.execPath, [join('node_modules', 'js-agent-runtime', 'examples', 'inventory', 'offline.mjs')],
+    { cwd: temp, stdio: 'inherit', timeout: 30_000 });
   writeFileSync(join(temp, 'smoke.mts'), `
-import { plan, createToolSession, strictToolCapabilities, type ToolReceipt, type ToolTrace,
+import { plan, createToolSession, runToolSession, strictToolCapabilities, type ToolReceipt, type ToolExpiryReceipt, type ToolTrace,
   type ToolSessionOptions, type RunRequest, type RuntimeEvent } from 'js-agent-runtime';
 const build: (request: RunRequest) => unknown = plan;
+export async function inventory(request: RunRequest) {
+  const { runId, workspace, timeoutMs, prompt, target } = request;
+  const result = await runToolSession({ runId, workspace, timeoutMs, prompt, target }, {
+    serverName: 'inventory',
+    tools: [{ name: 'get_inventory', description: 'Read stock.', inputSchema: { type: 'object' } }],
+    handle(name, args, sessionId, signal) {
+      signal.throwIfAborted();
+      return { quantity: 10 };
+    }
+  });
+  const sessionId: string = result.sessionId;
+  return result.names;
+}
 export function session(request: RunRequest) {
   const options: ToolSessionOptions = {
     onReceipt(receipt: ToolReceipt) { const id: string = receipt.rpcIdHash; },
+    onExpired(receipt: ToolExpiryReceipt) { const elapsed: number = receipt.ms - receipt.returnedMs; },
     onTrace(trace: ToolTrace) { const ms: number = trace.ms; }
   };
   if (!strictToolCapabilities(request.target).supported) throw Error();

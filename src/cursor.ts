@@ -1,3 +1,4 @@
+import { cursorMcp } from "./cursor-tools.js";
 import { lstat } from "node:fs/promises";
 import { homedir } from "node:os";
 import path from "node:path";
@@ -157,7 +158,7 @@ export function planCursor(request: RunRequest, stateDir: string): AdapterPlan {
 }
 
 export const cursorAdapter: Adapter = {
-  id: "cursor-agent", version: "7", validate: target => { validateCursorBackend(target); },
+  id: "cursor-agent", version: "7", mcp: cursorMcp, validate: target => { validateCursorBackend(target); },
   plan: (request, context) => planCursor(request, context.stateDir), createParser: createCursorParser,
   probeArgs: [...cursorCommonArgs(), "--version"],
 };

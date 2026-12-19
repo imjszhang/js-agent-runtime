@@ -2,17 +2,23 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {setTimeout as delay} from 'node:timers/promises';
 import {once} from 'node:events';
+import {tmpdir} from 'node:os';
+import path from 'node:path';
+import {decode} from '../dist/tool-native.js';
 import {createToolSession, plan, strictToolCapabilities, toolArgumentsHash, sha256} from '../dist/index.js';
 import {createParser} from '../dist/parsers.js';
 import {createCursorParser} from '../dist/cursor-parser.js';
 
 const cursor='cursor-agent',claude='claude-code';
-const adapters=['darwin','win32'].includes(process.platform)?[cursor,claude]:[claude];
-const request=(adapter=claude)=>({
+// Plan only supported native login configurations. Decoder fixtures below run on every OS.
+const adapters=process.platform==='darwin'?[claude,cursor]:process.platform==='win32'?[cursor]:[claude];
+const primary=adapters[0];
+const request=(adapter=primary)=>({
   runId:'strict',workspace:process.cwd(),prompt:'test',timeoutMs:5000,strictTools:true,
   target:{name:'target',harness:{adapter,permission:'read-only',executable:adapter===cursor?cursor:'claude',
     ...(adapter===cursor?{useCurrentUserHomeForLogin:true}:{})},backend:adapter===cursor?
-    {auth:'cursor-login',model:'grok-4.7-high-fast'}:{auth:'claude-subscription',model:'claude-sonnet-4-6'}},
+    {auth:'cursor-login',model:'grok-4.7-high-fast'}:{auth:'claude-subscription',model:'claude-sonnet-4-6',
+      ...(process.platform==='darwin'?{}:{claudeConfigDir:path.join(tmpdir(),'strict-tools-claude')})}},
   mcpServers:[{name:'local',url:'http://127.0.0.1:31337/mcp',bearerTokenRef:'LOOPBACK_TOKEN',enabledTools:['run','read']}]
 });
 
@@ -21,7 +27,7 @@ test('restricted mode rejects unreviewed profiles and network scope, other calle
     r=>delete r.mcpServers, r=>r.mcpServers[0].enabledTools=[],r=>delete r.mcpServers[0].enabledTools,
     r=>r.mcpServers[0].url='https://example.org',r=>r.target.backend.model='auto',
     r=>r.target.harness.permission='workspace-write',r=>r.target.backend.auth='claude-config',
-    r=>r.target={...r.target,harness:{...r.target.harness,adapter:'codex'},backend:{auth:'chatgpt',model:'pinned'}},
+    r=>r.target={...r.target,harness:{...r.target.harness,adapter:'codex'},backend:{auth:'chatgpt',model:'gpt-latest'}},
     r=>r.mcpServers.push({...r.mcpServers[0],name:'other'})
   ]) {
     const r=request();change(r);assert.throws(()=>plan(r));
@@ -29,16 +35,17 @@ test('restricted mode rejects unreviewed profiles and network scope, other calle
   const normal=request();delete normal.strictTools;
   const p=plan(normal);
   assert.throws(()=>createToolSession(p));
-  assert.ok(p.process.args.includes('Read,Glob,Grep'));
+  if(primary===claude) assert.ok(p.process.args.includes('Read,Glob,Grep'));
+  else assert.ok(p.process.args.some(a=>a.includes('read_tool_call')));
   assert.equal(strictToolCapabilities({name:'other',harness:{adapter:'codex',permission:'read-only',executable:'codex'},
-    backend:{auth:'chatgpt',model:'pinned'}}).supported,false);
+    backend:{auth:'chatgpt',model:'gpt-5.4'}}).supported,true);
 });
 
 const session_id='private-native-session',secret='hidden-input';
 const result={sessionId:session_id,status:'completed',exitCode:0};
 const args={b:secret,a:1},output={reply:'private-return'};
 const raw=(data)=>({type:'raw',data});
-function setup(adapter=claude,options={},auto=true) {
+function setup(adapter=primary,options={},auto=true) {
   const r=request(adapter),p=plan(r),receipts=[],trace=[];
   const parser=adapter===cursor?createCursorParser(r):createParser(claude);
   const s=createToolSession(p,{onTrace:e=>trace.push(e),onReceipt:e=>receipts.push(e),...options});
@@ -108,7 +115,7 @@ for(const adapter of adapters){
 
 test('a lost completion expires with or without an announcement, including after a synchronous burst',async()=>{
   for(const kind of ['idle','queued','burst']){
-    const {s,send,invoke,receipts}=setup(claude,{completionTimeoutMs:30});
+    const {s,send,invoke,receipts}=setup(primary,{completionTimeoutMs:30});
     send('a');await invoke();
     if(kind!=='idle')send('b');
     const blocked=kind==='queued'?assert.rejects(invoke(2,()=>assert.fail()),e=>e.detail==='completion_timeout'):null;
@@ -146,12 +153,12 @@ test('reject pre-announcement headers, duplicate, concurrent, conflicting and re
 });
 
 test('abort or receipt persistence failure cannot release a queued request',async()=>{
-  const controller=new AbortController(),a=setup(claude,{signal:controller.signal});
+  const controller=new AbortController(),a=setup(primary,{signal:controller.signal});
   a.send('a');await a.invoke();a.send('b');
   let ran=false;
   const p=a.invoke(2,()=>{ran=true;});
   controller.abort();a.send('a',output);await assert.rejects(p);
-  const b=setup(claude,{onReceipt(){throw Error('disk');}});
+  const b=setup(primary,{onReceipt(){throw Error('disk');}});
   b.send('a');await assert.rejects(b.invoke(1,()=>{ran=true;}),/disk/);
   assert.equal(ran,false);
 });
@@ -165,57 +172,52 @@ test('receipt gate checks mutation even across the asynchronous wait',async()=>{
   await assert.rejects(p,e=>e.detail==='argument_mismatch');
 });
 
-if(adapters.includes(cursor)) {
-  test('Cursor events reject ambiguity, wrong provider, hidden tier changes and foreign sessions',()=>{
-    for(const model of [null,undefined,'Auto','Grok 4.7 High','grok-4.7-high-fast-extra','Grok 4.7\u200b High Fast']) {
-      const t=setup(cursor,{},false);
-      t.init({model});
-      assert.equal(t.s.error.code,'agent_model_mismatch');
-    }
-    for(const [edit,detail] of [
-      [d=>d.tool_call_id='other','id_conflict'],
-      [d=>delete d.call_id,'id_missing'],
-      [d=>d.session_id='changed','session_mismatch'],
-      [d=>d.tool_call.readToolCall={},'variant_mixed'],
-      [(_,m)=>delete m.args.providerIdentifier,'provider_missing'],
-      [(_,m)=>delete m.args.toolName,'name_missing'],
-      [(_,m)=>delete m.args,'envelope_missing'],
-      [(_,m)=>m.args=false,'envelope_type'],
-      [(_,m)=>delete m.args.args,'arguments_missing'],
-      [(_,m)=>m.args.args=[],'arguments_type']
-    ]){
-      const {s}=setup(cursor);
-      const m={args:{toolName:'run',providerIdentifier:'local',args}};
-      const data={call_id:'private-id',subtype:'started',tool_call:{mcpToolCall:m}};
-      edit(data,m);
-      s.event({type:'tool',data});
-      assert.equal(s.error?.detail,detail);
-      assert.doesNotMatch(JSON.stringify(s.error),/private-|hidden-input/);
-    }
-    for(const [tool_call,code] of [
-      [{readToolCall:{args}},'agent_native_tool'],
-      [{mcpToolCall:{args:{toolName:'run',providerIdentifier:'other',args}}},'agent_foreign_provider']
-    ]){
-      const {s}=setup(cursor);
-      s.event({type:'tool',data:{subtype:'started',call_id:'x',tool_call}});
-      assert.equal(s.error.code,code);
-    }
-  });
-}
+test('Cursor events reject ambiguity, wrong provider, hidden tier changes and foreign sessions',()=>{
+  for(const model of [null,undefined,'Auto','Grok 4.7 High','grok-4.7-high-fast-extra','Grok 4.7\u200b High Fast']) {
+    assert.throws(()=>decode(request(cursor),raw({type:'system',subtype:'init',session_id,
+      apiKeySource:'login',cwd:process.cwd(),model})),e=>e.code==='agent_model_mismatch');
+  }
+  for(const [edit,detail] of [
+    [d=>d.tool_call_id='other','id_conflict'],
+    [d=>delete d.call_id,'id_missing'],
+    [d=>d.session_id='changed','session_mismatch'],
+    [d=>d.tool_call.readToolCall={},'variant_mixed'],
+    [(_,m)=>delete m.args.providerIdentifier,'provider_missing'],
+    [(_,m)=>delete m.args.toolName,'name_missing'],
+    [(_,m)=>delete m.args,'envelope_missing'],
+    [(_,m)=>m.args=false,'envelope_type'],
+    [(_,m)=>delete m.args.args,'arguments_missing'],
+    [(_,m)=>m.args.args=[],'arguments_type']
+  ]){
+    const m={args:{toolName:'run',providerIdentifier:'local',args}};
+    const data={call_id:'private-id',subtype:'started',tool_call:{mcpToolCall:m}};
+    edit(data,m);
+    assert.throws(()=>decode(request(cursor),{type:'tool',data},session_id),e=>{
+      assert.doesNotMatch(JSON.stringify(e),/private-|hidden-input/);
+      return e.detail===detail;
+    });
+  }
+  for(const [tool_call,code] of [
+    [{readToolCall:{args}},'agent_native_tool'],
+    [{mcpToolCall:{args:{toolName:'run',providerIdentifier:'other',args}}},'agent_foreign_provider']
+  ]){
+    assert.throws(()=>decode(request(cursor),{type:'tool',data:{subtype:'started',call_id:'x',tool_call}},session_id),
+      e=>e.code===code);
+  }
+});
 
-test('session, account and final result each have independent evidence',async()=>{
-  const before=setup(claude,{},false);
-  before.send('x');assert.equal(before.s.error.code,'invalid_agent_session');
+test('final result must match the native session',async()=>{
   const {s,send,invoke}=setup();
   send('x');await invoke();send('x',output);
   assert.throws(()=>s.finish({...result,sessionId:'different'}),e=>e.detail==='unpaired');
-  const foreign=setup();
-  foreign.s.event(raw({type:'assistant',session_id,parent_tool_use_id:'child',
-    message:{model:'claude-sonnet-4-6',content:[]}}));
-  assert.equal(foreign.s.error.code,'invalid_agent_session');
-  const mismatch=setup();
-  mismatch.s.event(raw({type:'assistant',session_id,message:{model:'wrong',content:[]}}));
-  assert.equal(mismatch.s.error.code,'agent_model_mismatch');
+});
+
+test('Claude rejects tool calls before init, subagents and model changes',()=>{
+  const r=request(claude),model=r.target.backend.model;
+  const event={type:'assistant',session_id,message:{model,content:[]}};
+  assert.throws(()=>decode(r,raw(event)),e=>e.code==='invalid_agent_session');
+  assert.throws(()=>decode(r,raw({...event,parent_tool_use_id:'child'}),session_id),e=>e.code==='invalid_agent_session');
+  assert.throws(()=>decode(r,raw({...event,message:{model:'wrong',content:[]}}),session_id),e=>e.code==='agent_model_mismatch');
 });
 
 test('retry diagnostics and native replay do not grant another execution or leak private content',async()=>{
@@ -232,7 +234,7 @@ test('retry diagnostics and native replay do not grant another execution or leak
 
 test('failed persistence cannot release the next callback or turn a result into a link',async()=>{
   for(const phase of ['returned','link']){
-    const {s,send,invoke}=setup(claude,{onReceipt(r){if(r.phase===phase)throw Error('disk');}});
+    const {s,send,invoke}=setup(primary,{onReceipt(r){if(r.phase===phase)throw Error('disk');}});
     send('a');
     if(phase==='returned') await assert.rejects(invoke(),/disk/);
     else {

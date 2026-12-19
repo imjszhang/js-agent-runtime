@@ -1,6 +1,7 @@
 import { performance } from "node:perf_hooks";
 import { sha256 } from "./snapshot.js";
 import { assertPlan } from "./plan.js";
+import { getMcpAdapter } from "./registry.js";
 import { assertToolPolicy } from "./tool-policy.js";
 import { decode, digest, ensure, row, toolArgumentsHash, ToolSessionError } from "./tool-native.js";
 import type { NativeCall, ToolTrace } from "./tool-native.js";
@@ -10,17 +11,26 @@ type Admission = { name: string; nativeIdHash: string; rpcIdHash: string; argsHa
 export type ToolReceipt =
   | (Admission & { phase: "admitted" })
   | (Admission & { phase: "returned" | "link"; outputHash: string });
+/** A separate durable fact. No trace subscription or inference is required. */
+export type ToolExpiryReceipt = {
+  phase: "expired"; nativeIdHash: string; traceN: number; ms: number; returnedMs: number;
+};
 type Call = {
   name: string; key: string; argsHash: string; reserved?: boolean;
-  admission?: Admission; outputHash?: string; completed?: boolean;
+  admission?: Admission; outputHash?: string; completed?: boolean; returnedMs?: number;
 };
-type Event = Pick<RuntimeEvent, "type" | "data">;
+type Event = Pick<RuntimeEvent, "type" | "data"> & Partial<Pick<RuntimeEvent, "runId">>;
+type Result = Pick<RunResult, "status" | "exitCode" | "sessionId"> & Partial<Pick<RunResult, "runId" | "planHash">>;
 export type ToolSessionOptions = {
   signal?: AbortSignal;
   /** Deadline from the local result. Later announcements do not reset it. */
   completionTimeoutMs?: number;
   /** Synchronous persistence barrier. Throw to veto further work. */
   onReceipt?: (receipt: ToolReceipt) => void;
+  /** Same synchronous barrier as onReceipt, including when tracing is disabled. */
+  onExpired?: (receipt: ToolExpiryReceipt) => void;
+  /** Require full run metadata and a native terminal event (always on in runToolSession). */
+  requireRunIdentity?: boolean;
   onTrace?: (trace: ToolTrace) => void;
 };
 
@@ -30,8 +40,11 @@ export type ToolSessionOptions = {
  * await an RPC in onEvent: native completions must flow while an RPC is held.
  */
 export function createToolSession(input: ExecutionPlan, options: ToolSessionOptions = {}) {
-  const { request } = assertPlan(input);
+  const { request, planHash } = assertPlan(input);
   assertToolPolicy(request);
+  const { runId } = request;
+  const adapter = request.target.harness.adapter;
+  const protocol = getMcpAdapter(adapter)?.strict;
   const allowed = new Set(request.mcpServers![0]!.enabledTools!);
   const limit = options.completionTimeoutMs ?? 15_000;
   if (!Number.isSafeInteger(limit) || limit < 1 || limit > 120_000) throw new RangeError("Invalid tool completion deadline");
@@ -41,10 +54,10 @@ export function createToolSession(input: ExecutionPlan, options: ToolSessionOpti
   const trace: ToolTrace[] = [], start = performance.now();
   let seq = 0, session: string | undefined, pending: Call | undefined, next: Call | undefined;
   let wake: (() => void) | undefined, timer: NodeJS.Timeout | undefined, deadline: number | undefined;
-  let terminal = false, closed = false, fault: unknown;
+  let terminal = false, expired = false, closed = false, fault: unknown;
   const key = () => pending?.key ?? (session ? sha256(session) : digest(null));
-  function note(phase: string, id = key()): void {
-    const point = { n: ++seq, phase, key: id, ms: Math.floor(performance.now() - start) };
+  function note(phase: string, id = key(), now = performance.now()) {
+    const point = { n: ++seq, phase, key: id, ms: Math.floor(now - start) };
     trace.push(point);
     if (trace.length > 24) trace.shift();
     options.onTrace?.({ ...point });
@@ -71,12 +84,23 @@ export function createToolSession(input: ExecutionPlan, options: ToolSessionOpti
     close();
   }
   function cancel() {
-    try { note("cancelled"); } finally { fail(options.signal?.reason ?? new ToolSessionError("agent_cancelled")); }
+    try { note("cancelled"); } catch (e) { fail(e); return; }
+    fail(options.signal?.reason ?? new ToolSessionError("agent_cancelled"));
   }
   function check() {
     if (closed) throw fault ?? new ToolSessionError("agent_cancelled");
-    if (deadline !== undefined && performance.now() >= deadline) {
-      note("expired");
+    const now = performance.now();
+    if (deadline !== undefined && now >= deadline) {
+      expired = true;
+      disarm();
+      ensure(pending?.returnedMs !== undefined, "completion_order");
+      // Commit the deadline independently. The optional trace is only a
+      // diagnostic cross-reference to the same monotonic clock reading.
+      barrier(options.onExpired?.({
+        phase: "expired", nativeIdHash: pending.key, traceN: seq + 1,
+        ms: Math.floor(now - start), returnedMs: pending.returnedMs,
+      }));
+      note("expired", pending.key, now);
       throw new ToolSessionError("unverified_agent_tools", "completion_timeout");
     }
   }
@@ -87,10 +111,12 @@ export function createToolSession(input: ExecutionPlan, options: ToolSessionOpti
     } catch (e) { fail(e); }
   }
   function persist(receipt: ToolReceipt) {
-    const value: unknown = options.onReceipt?.({ ...receipt });
-    // Do not accidentally continue past a pending asynchronous write.
-    if (value instanceof Promise) {
-      void value.catch(() => undefined);
+    barrier(options.onReceipt?.({ ...receipt }));
+  }
+  function barrier(value: unknown) {
+    // Awaiting even a foreign thenable would let more events cross the barrier.
+    if (value != null && typeof (value as PromiseLike<unknown>).then === "function") {
+      void Promise.resolve(value).catch(() => undefined);
       throw new ToolSessionError("agent_receipt_failed");
     }
   }
@@ -104,7 +130,7 @@ export function createToolSession(input: ExecutionPlan, options: ToolSessionOpti
     }
     if (call.phase === "started") {
       if (known) { note("replay", id); return; }
-      const announced = { key: id, name: call.name!, argsHash: call.argsHash! };
+      const announced = { key: id, name: call.name, argsHash: call.argsHash };
       ensure(!pending || pending.outputHash, "admission_order");
       ensure(!next, "overlap_limit");
       if (pending) next = announced;
@@ -131,13 +157,21 @@ export function createToolSession(input: ExecutionPlan, options: ToolSessionOpti
     release();
   }
   function event(event: Event) {
-    if (closed) return;
+    if (closed || expired) return;
     let phase = "other";
     try {
       check();
+      if (options.requireRunIdentity || "runId" in event)
+        ensure(event.runId === runId, "session_mismatch", "invalid_agent_session");
       if (event.type === "started") note("runtime_started");
-      if (event.type === "timed_out" || event.type === "cancelled" || event.type === "failed") note(event.type);
-      if (row(event.data) && event.data.subtype === "init") phase = "init";
+      if (event.type === "timed_out" || event.type === "cancelled" || event.type === "failed") {
+        note(event.type);
+        throw new ToolSessionError(event.type === "timed_out" ? "agent_timeout" :
+          event.type === "cancelled" ? "agent_cancelled" : "agent_failed");
+      }
+      // Do not switch protocol implementations mid-stream on re-registration.
+      ensure(protocol === getMcpAdapter(adapter)?.strict, "session_mismatch", "invalid_agent_session");
+      if (!session && event.type === "raw") phase = "init";
       for (const item of decode(request, event, session)) {
         phase = item.phase;
         if (item.phase === "init") { session = item.session; note("initialized"); }
@@ -149,17 +183,19 @@ export function createToolSession(input: ExecutionPlan, options: ToolSessionOpti
         } else note(item.phase);
       }
     } catch (e) {
-      if (e instanceof ToolSessionError && e.detail === "parse_failure") note("parse_failure");
+      if (e instanceof ToolSessionError && e.detail === "parse_failure") {
+        try { note("parse_failure"); } catch { /* retain the first failure */ }
+      }
       fail(e, phase);
     }
   }
   function capture(): string | null {
     const candidate = next ?? pending;
-    return !closed && !terminal && candidate && !candidate.reserved ? candidate.key : null;
+    return !closed && !expired && !terminal && candidate && !candidate.reserved ? candidate.key : null;
   }
   function reject() {
     if (!closed) {
-      note("rpc_blocked");
+      try { note("rpc_blocked"); } catch (e) { fail(e); return; }
       fail(new ToolSessionError("unverified_agent_tools", "early_rpc"));
     }
   }
@@ -194,21 +230,28 @@ export function createToolSession(input: ExecutionPlan, options: ToolSessionOpti
       check();
       const output = await handle(session, signal);
       ensure(pending === call && !call.outputHash, "completion_order");
+      const returnedAt = performance.now();
       const outputHash = digest(output);
       persist({ ...admission, phase: "returned", outputHash });
       call.outputHash = outputHash;
-      note("returned");
+      call.returnedMs = Math.floor(returnedAt - start);
+      deadline = returnedAt + limit;
+      note("returned", call.key, returnedAt);
       check();
-      deadline = performance.now() + limit;
       alarm();
       return output;
     } catch (e) { fail(e); throw fault ?? e; }
   }
-  function finish(result: Pick<RunResult, "status" | "exitCode" | "sessionId">) {
+  function finish(result: Result) {
     try {
       check();
+      if (options.requireRunIdentity || "runId" in result)
+        ensure(result.runId === runId, "session_mismatch", "invalid_agent_session");
+      if (options.requireRunIdentity || "planHash" in result)
+        ensure(result.planHash === planHash, "session_mismatch", "invalid_agent_session");
       ensure(result.status === "completed" && result.exitCode === 0, "none",
         result.status === "timed_out" ? "agent_timeout" : "agent_failed");
+      ensure(!options.requireRunIdentity || terminal, "unpaired");
       ensure(session && session === result.sessionId && !pending && names.length && names.length === calls.size, "unpaired");
       return { sessionId: session, names: [...names] };
     } catch (e) { fail(e); throw fault ?? e; }

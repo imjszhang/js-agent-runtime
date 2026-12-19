@@ -1,5 +1,6 @@
 import path from "node:path";
 import { homedir } from "node:os";
+import { CODEX_STRICT_VERSION } from "./codex-tools.js";
 import { nativeCodexProviderConfig } from "./codex-native.js";
 import { assertCursorAgentVersion, cursorVersionProcess, cursorLoginProcess, parseCursorAccountStatus } from "./cursor.js";
 import { piAuthCheckArgs } from "./pi.js";
@@ -64,6 +65,9 @@ export function processSucceeded(result: ProcessResult): boolean {
   return result.exitCode === 0 && result.signal === null && !result.error && !result.cancelled && !result.timedOut;
 }
 export function assertCompatibleVersion(execution: ExecutionPlan, version: string): void {
+  if (execution.adapter.id === "codex" && execution.request.strictTools &&
+      version !== "codex-cli " + CODEX_STRICT_VERSION)
+    throw new Error("Strict tools require reviewed Codex CLI " + CODEX_STRICT_VERSION);
   if (execution.adapter.id === "cursor-agent") assertCursorAgentVersion(version);
   if (execution.adapter.id === "opencode" && !/(?:^|\s)v?2\.\d+\.\d+(?:[-+][\w.-]+)?(?:\s|$)/u.test(version))
     throw new Error("OpenCode requires @opencode/cli V2 (verified against 2.0.32)");

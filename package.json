@@ -1,6 +1,6 @@
 {
   "name": "js-agent-runtime",
-  "version": "0.5.0",
+  "version": "0.5.1",
   "description": "Small, provider-aware runtime for local agent CLIs.",
   "type": "module",
   "engines": {
@@ -30,6 +30,8 @@
     "test": "npm run build && node --test --test-concurrency=1 tests/*.test.mjs",
     "test:live": "npm run build && node scripts/live-smoke.mjs",
     "test:sandbox": "npm run build && node tests/native-sandbox.mjs",
+    "test:codex-tools-native": "npm run build && node tests/native-codex-tools.mjs",
+    "test:deepseek-tools-native": "npm run build && node tests/native-deepseek-tools.mjs",
     "test:deepseek-native": "npm run build && node tests/native-deepseek.mjs",
     "test:pi-native": "npm run build && node tests/native-pi.mjs",
     "prepack": "npm run build",
