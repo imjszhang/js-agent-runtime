@@ -2,6 +2,7 @@ import { lstat, mkdir, symlink, rm } from "node:fs/promises";
 import { mkdtempSync, mkdirSync } from "node:fs";
 import { homedir } from "node:os";
 import path from "node:path";
+import { AntigravityUsage } from "./antigravity-usage.js";
 import { AcpMcp } from "./acp-mcp.js";
 import { McpHttpBridge } from "./mcp-stdio.js";
 import { LocalMcpClient, type bindStdio } from "./mcp-local.js";
@@ -46,6 +47,7 @@ function requireFrame(test: unknown, detail: string): asserts test {
 export class AntigravityAcp implements OutputParser {
   private readonly result: ParsedOutput = { completed: false, failed: false, text: "", error: null,
     usage: null, cost: null, sessionId: null, responseModel: null };
+  private readonly usage = new AntigravityUsage();
   private readonly bridges: AcpMcp[] = [];
   private readonly calls = new Map<string, Call>();
   private readonly permissions = new Set<string | number>();
@@ -147,6 +149,7 @@ export class AntigravityAcp implements OutputParser {
   private update(update: unknown): ReturnType<OutputParser["push"]> {
     requireFrame(row(update) && nonempty(update.sessionUpdate), "Malformed update");
     const kind = update.sessionUpdate;
+    if (this.stage === "session/prompt" && kind === "usage_update") this.usage.observe(update);
     if (kind === "agent_message_chunk") {
       requireFrame(this.stage === "session/prompt" && row(update.content) && update.content.type === "text" &&
         typeof update.content.text === "string", "Unexpected message");
@@ -206,6 +209,7 @@ export class AntigravityAcp implements OutputParser {
         requireFrame(result.stopReason === "end_turn", "Turn did not complete");
         requireFrame(this.bridges.every(b => b.listed) && [...this.calls.values()].every(c => c.stage === "completed"),
           "MCP activation or completion missing");
+        this.result.usage = this.usage.finish(result.usage);
         this.revoke();
         if (this.canClose) { this.ask("session/close", { sessionId: this.result.sessionId }); break; }
         this.complete();
@@ -246,7 +250,7 @@ export class AntigravityAcp implements OutputParser {
   }
   finish(): ParsedOutput {
     if (!this.result.completed) this.result.error ??= "Antigravity ACP ended without a complete turn";
-    if (this.result.error) { this.result.failed = true; this.result.completed = false; }
+    if (this.result.error) { this.result.failed = true; this.result.completed = false; this.result.usage = null; }
     return structuredClone(this.result);
   }
 }
