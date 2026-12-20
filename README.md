@@ -221,6 +221,8 @@ For a custom integration use `openToolEndpoint` for transport alone or `createTo
 
 #### Optional recovery within one live run
 
+For recovery, prefer `runToolSession`. With a custom transport, pass the same live session’s `signal` and unwrapped `event` as `signal` and `onEvent` to `run` exactly once for that plan. An unbound, mismatched or reused pair is rejected before startup. Your trusted endpoint must route every call through that session’s `invoke`.
+
 Check `strictToolCapabilities(target).recovery` and supply a unique, dedicated tool. Include it explicitly in the authorized catalog. Do not give it business logic. The runtime intercepts reads before `handle`. `runToolSession` accepts a plain empty object schema for this tool. Omit arguments and schema combinators. The runtime always checks that the actual input is `{}`.
 
 ```js

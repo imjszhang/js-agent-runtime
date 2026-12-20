@@ -3,7 +3,7 @@ import { once } from 'node:events';
 import { performance } from 'node:perf_hooks';
 import { setTimeout as delay } from 'node:timers/promises';
 import test from 'node:test';
-import { plan, runToolSession, validToolTrace, sha256 } from 'js-agent-runtime';
+import { createToolSession, plan, run, runToolSession, validToolTrace, sha256 } from 'js-agent-runtime';
 import { simulateCli, targets } from '../examples/inventory/simulator.mjs';
 
 const request = target => ({
@@ -33,6 +33,32 @@ function exercise(target, scenario, options = {}) {
 
 for (const target of targets) {
   const adapter = target.harness.adapter;
+  test(adapter + ' rejects bare, crossed, closed and reused recovery sessions before startup', async t => {
+    const input = { ...request(target), strictTools: true, mcpServers: [
+      { name: 'counter', url: 'http://127.0.0.1:12345/mcp', bearerTokenRef: 'LOCAL_TOOL_SESSION',
+        enabledTools: tools.map(tool => tool.name) },
+    ] };
+    const execution = plan(input);
+    const a = createToolSession(execution, { onDelivery() {} });
+    const b = createToolSession(execution, { onDelivery() {} });
+    t.after(() => { a.close(); b.close(); });
+    let lookups = 0;
+    // An invalid protected override is a stop before any I/O, even on a
+    // regression. An unbound run must not even reach environment validation.
+    const startup = { env: { HOME: 'forbidden' }, resolveCredential() { lookups++; } };
+    const matched = { ...startup, signal: a.signal, onEvent: a.event };
+    const denied = /unused matching session/;
+    await assert.rejects(run(execution, startup), denied);
+    await assert.rejects(run(execution, { ...startup, signal: a.signal }), denied);
+    await assert.rejects(run(execution, { ...matched, onEvent: b.event }), denied);
+    await assert.rejects(run(plan({ ...input, runId: 'different' }), matched), denied);
+    b.close();
+    await assert.rejects(run(execution, { ...startup, signal: b.signal, onEvent: b.event }), denied);
+    await assert.rejects(run(execution, matched), /Protected environment/);
+    await assert.rejects(run(execution, matched), denied);
+    assert.equal(lookups, 0);
+  });
+
   test(adapter + ' reads the last immutable result, verifies its own completion and releases one queued request', async () => {
     const r = exercise(target, async ({ native, call, output, effects, trace }) => {
       native(first);

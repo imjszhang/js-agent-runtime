@@ -221,6 +221,8 @@ const { sessionId, names } = await runToolSession(
 
 #### 可选的原会话结果取回
 
+启用取回时优先使用 `runToolSession`。自建传输时，必须把同一活跃会话的 `signal` 和未经包装的 `event` 原样传给 `run` 的 `signal` 和 `onEvent`，与对应计划一起仅使用一次。未绑定、不匹配或重复使用时在启动前拒绝。受信端点必须将每个调用交给该会话的 `invoke`。
+
 先检查 `strictToolCapabilities(target).recovery`。在本次工具名单明确提供一个独立的空参数工具，专供取回上次结果。Runtime 拦截该工具，调用不会进入业务 `handle`。`runToolSession` 要求取回工具使用简单的空对象定义，不能声明业务参数或组合条件。每次取回都要核对实参为 `{}`。
 
 ```js

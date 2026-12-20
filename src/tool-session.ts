@@ -7,6 +7,17 @@ import { decode, digest, ensure, row, toolArgumentsHash, ToolSessionError } from
 import type { NativeCall, ToolTrace } from "./tool-native.js";
 import type { ExecutionPlan, RuntimeEvent, RunResult } from "./types.js";
 
+// A recovery plan may only start through the session that owns its event
+// stream. Keep this one-use binding out of serialized plans and public options.
+const recoverySessions = new WeakMap<AbortSignal, { planHash: string; event: (e: Event) => void }>();
+
+export function claimRecoverySession(planHash: string, signal?: AbortSignal, onEvent?: unknown): void {
+  const session = signal && recoverySessions.get(signal);
+  if (!signal || signal.aborted || !session || session.planHash !== planHash || session.event !== onEvent)
+    throw new TypeError("Tool recovery requires an unused matching session signal and event handler");
+  recoverySessions.delete(signal);
+}
+
 type Admission = { name: string; nativeIdHash: string; rpcIdHash: string; argsHash: string; sessionHash: string };
 export type ToolReceipt =
   | (Admission & { phase: "admitted" })
@@ -105,6 +116,7 @@ export function createToolSession(input: ExecutionPlan, options: ToolSessionOpti
   function close() {
     if (closed) return;
     closed = true;
+    if (readTool) recoverySessions.delete(signal);
     try { unresolved("closed"); } catch (e) { fault ??= e; }
     snapshot = undefined;
     disarm();
@@ -399,6 +411,9 @@ export function createToolSession(input: ExecutionPlan, options: ToolSessionOpti
   }
   if (options.signal?.aborted) cancel();
   else options.signal?.addEventListener("abort", cancel, { once: true });
-  if (readTool && !closed) alarm();
+  if (readTool && !closed) {
+    recoverySessions.set(signal, { planHash, event });
+    alarm();
+  }
   return { signal, event, capture, invoke, reject, finish, close, get error() { return fault; } };
 }

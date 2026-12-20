@@ -1,6 +1,7 @@
 import { appendFileSync, writeFileSync, constants } from "node:fs";
 import { access, lstat, mkdir, realpath, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
+import { claimRecoverySession } from "./tool-session.js";
 import { withMcpNoProxy } from "./mcp.js";
 import { bindStdio } from "./mcp-local.js";
 import { AntigravityAcp, prepareAcpHome } from "./antigravity-acp.js";
@@ -36,6 +37,12 @@ export async function prepareStateDirectories(env: Record<string, string>, state
 }
 export async function run(input: ExecutionPlan, options: RunOptions = {}): Promise<RunResult> {
   const execution = assertPlan(input), { request } = execution;
+  if (request.toolRecovery) {
+    const { signal, onEvent } = options;
+    claimRecoverySession(execution.planHash, signal, onEvent);
+    // Keep the checked pair throughout asynchronous execution.
+    options = { ...options, signal, onEvent };
+  }
   const started = Date.now(), startedAt = new Date(started).toISOString(), redactor = createRedactor();
   const env = operationalEnvironment(options.env), adapter = getAdapter(execution.adapter.id);
   for (const value of Object.values({ ...baseEnvironment(), ...env })) if (/:\/\/[^\s/]+:[^\s/]+@/u.test(value)) redactor.add(value);
