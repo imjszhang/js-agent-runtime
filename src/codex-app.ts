@@ -46,7 +46,7 @@ export function createCodexApp(request: RunRequest): InteractiveParser {
     usage: null, cost: null, error: null };
   let port: ToolPort;
   let expecting: string | undefined, threadId: string | undefined, turnId: string | undefined;
-  let threadStarted = false, turnStarted = false;
+  let accountNotice = false, threadStarted = false, turnStarted = false;
   const awaitingIdentity: Row[] = [];
   let latest: Call | undefined;
   const calls = new Map<string, Call>(), active = new Set<Call>(), rpcIds = new Set<number>();
@@ -198,6 +198,15 @@ export function createCodexApp(request: RunRequest): InteractiveParser {
     if ("threadId" in p) ensure(threadId && p.threadId === threadId, "session_mismatch", "invalid_agent_session");
     if ("turnId" in p) ensure(turnId && p.turnId === turnId, "session_mismatch", "invalid_agent_session");
     if (method === "remoteControl/status/changed" && p.status === "disabled") return;
+    // The pinned CLI may announce its current login before account/read
+    // returns. This notification grants nothing. A later change is fatal.
+    if (method === "account/updated") {
+      ensure(expecting === "account/read" && !accountNotice && p.authMode === "chatgpt" &&
+        Object.keys(p).every(k => ["authMode", "planType", "reason"].includes(k)),
+        "session_mismatch", "invalid_agent_session");
+      accountNotice = true;
+      return;
+    }
     if (method === "thread/status/changed") {
       const state = p.status;
       ensure(threadId && p.threadId === threadId && row(state) && (state.type === "idle" ||

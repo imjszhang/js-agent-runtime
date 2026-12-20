@@ -419,3 +419,41 @@ test('App Server requires real content equality before a second call can settle 
   assert.equal(log.at(-1).phase, 'retrieval_confirmed');
   assert.deepEqual(h.receipts.map(r => r.phase), ['admitted', 'returned']);
 });
+
+test('a login notice cannot substitute for account/read, authorize API use or change a live session', async () => {
+  const notice = { authMode: 'chatgpt', planType: 'private-plan', reason: 'private-reason' };
+  const beforeAccount = () => {
+    const h = harness();
+    h.respond('initialize', { userAgent: 'js_agent_runtime/' + CODEX_STRICT_VERSION + ' (test)' });
+    return h;
+  };
+  const h = beforeAccount();
+  h.notify('account/updated', notice);
+  await flush();
+  assert.equal(h.writes.at(-1).method, 'account/read');
+  assert.equal(h.reports.length, 0);
+  h.respond('account/read', account);
+  await flush();
+  assert.equal(h.writes.at(-1).method, 'thread/start');
+  assert.doesNotMatch(JSON.stringify(h.reports), /private-/);
+  h.notify('account/updated', notice);
+  assert.equal(h.session.error.detail, 'admission_order');
+  for (const payload of [{}, {authMode: 'apiKey'}, {...notice, threadId}, {...notice, other: true}]) {
+    const bad = beforeAccount();
+    bad.notify('account/updated', payload);
+    assert.equal(bad.session.error.code, 'invalid_agent_session');
+  }
+  const mismatch = beforeAccount();
+  mismatch.notify('account/updated', notice);
+  mismatch.respond('account/read', { account: { type: 'apiKey' }, requiresOpenaiAuth: false });
+  assert.equal(mismatch.session.error.code, 'invalid_agent_session');
+  const repeated = beforeAccount();
+  repeated.notify('account/updated', notice);
+  repeated.notify('account/updated', notice);
+  assert.equal(repeated.session.error.code, 'invalid_agent_session');
+  const live = harness();
+  await live.ready();
+  live.notify('account/updated', notice);
+  assert.equal(live.session.error.code, 'invalid_agent_session');
+  assert.deepEqual(live.effects, []);
+});

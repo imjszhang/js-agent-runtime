@@ -69,6 +69,7 @@ async function fixture([root, binary, base, ...args]) {
     for await (const line of input) {
       const packet = JSON.parse(line);
       if (packet.method === 'account/read') {
+        console.log(JSON.stringify({ method: 'account/updated', params: { authMode: 'chatgpt', planType: null, reason: null } }));
         console.log(JSON.stringify({ id: packet.id, result: { account: { type: 'chatgpt' }, requiresOpenaiAuth: true } }));
       } else proc.stdin.write(line + '\n');
     }
