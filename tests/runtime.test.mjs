@@ -167,11 +167,13 @@ test('terminal event, exit status, malformed output and output bounds are enforc
 });
 test('timeout and AbortSignal stop the process group', { skip: fakeCliSkip },async t=>{
   const timeout=await fixture(t);
-  const r=await run(plan({...timeout.request,timeoutMs:300,terminationGraceMs:50}),{...timeout.options,env:{FAKE_SCENARIO:'descendant'}});
+  // This deadline includes CLI preflight and two process launches on shared runners.
+  const r=await run(plan({...timeout.request,timeoutMs:2000,terminationGraceMs:50}),{...timeout.options,env:{FAKE_SCENARIO:'descendant'}});
   assert.equal(r.status,'timed_out');
   const pid=Number(await readFile(path.join(timeout.workspace,'child.pid'),'utf8'));
+  assert.ok(Number.isSafeInteger(pid) && pid > 1);
   await new Promise(resolve=>setTimeout(resolve,100));
-  assert.throws(()=>process.kill(pid,0));
+  assert.throws(()=>process.kill(pid,0),{code:'ESRCH'});
   const cancelled=await fixture(t), controller=new AbortController();
   const pending=run(plan(cancelled.request),{...cancelled.options,env:{FAKE_SCENARIO:'hang'},signal:controller.signal});
   setTimeout(()=>controller.abort(),100);
