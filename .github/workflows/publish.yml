@@ -8,6 +8,12 @@ on:
         required: true
         type: string
 
+      expected_sha:
+        description: Full reviewed source commit (required to publish)
+        type: string
+      expected_integrity:
+        description: Reviewed tarball integrity from manifest.json (required to publish)
+        type: string
       publish:
         description: Publish after validation (false performs preparation only)
         type: boolean
@@ -70,3 +76,6 @@ jobs:
           name: npm-release-candidate
           path: release/
       - run: node scripts/trusted-publish.mjs publish
+        env:
+          EXPECTED_SHA: ${{ inputs.expected_sha }}
+          EXPECTED_INTEGRITY: ${{ inputs.expected_integrity }}
