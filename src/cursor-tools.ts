@@ -8,7 +8,7 @@ export const cursorMcp: McpAdapter = {
     if (target.harness.permission === "bypass") throw new Error("Cursor MCP requires read-only or workspace-write permission to isolate credentials");
   },
   strict: {
-    contract: 1, command: "cursor-agent", nativeAuth: "cursor-login",
+    contract: 1, recovery: true, command: "cursor-agent", nativeAuth: "cursor-login",
     decode: (request, event, session) => decodeStreamJson(request, event, session, {
       tool: cursorCall, matchesModel, acceptsLogin: init => init.apiKeySource === "login",
     }),

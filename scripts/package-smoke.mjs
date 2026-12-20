@@ -54,7 +54,7 @@ console.log('Installed tarball imports, strict tool session and schema export pa
   execFileSync(process.execPath, [join('node_modules', 'js-agent-runtime', 'examples', 'inventory', 'offline.mjs')],
     { cwd: temp, stdio: 'inherit', timeout: 30_000 });
   writeFileSync(join(temp, 'smoke.mts'), `
-import { plan, run, createToolSession, runToolSession, strictToolCapabilities, type ToolReceipt, type ToolExpiryReceipt, type ToolTrace,
+import { plan, run, createToolSession, runToolSession, strictToolCapabilities, type ToolReceipt, type ToolExpiryReceipt, type ToolDeliveryReceipt, type ToolTrace,
   type ToolSessionOptions, type RunRequest, type RuntimeEvent } from 'js-agent-runtime';
 const build: (request: RunRequest) => unknown = plan;
 export function localImages(request: RunRequest, command: string) {
@@ -75,6 +75,20 @@ export async function inventory(request: RunRequest) {
   });
   const sessionId: string = result.sessionId;
   return result.names;
+}
+export async function recover(request: RunRequest) {
+  const { runId, workspace, timeoutMs, prompt, target } = request;
+  if (!strictToolCapabilities(target).recovery) throw Error();
+  const outcome = await runToolSession({ runId, workspace, timeoutMs, prompt, target,
+    toolRecovery: { readTool: 'retrieve' } }, {
+    serverName: 'inventory',
+    tools: ['stock', 'retrieve'].map(name => ({ name, inputSchema: { type: 'object' } })),
+    handle: () => ({ quantity: 10 }),
+    onDelivery(receipt: ToolDeliveryReceipt) {
+      if (receipt.phase === 'retrieval_confirmed') { const recovered: boolean = receipt.recovered; }
+    }
+  });
+  const reads: number | undefined = outcome.reads;
 }
 export function session(request: RunRequest) {
   const options: ToolSessionOptions = {

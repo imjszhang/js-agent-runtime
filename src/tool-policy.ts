@@ -15,12 +15,14 @@ export function strictToolCapabilities(value: Target) {
     && !/^(auto|default|configured|latest|sonnet|opus|haiku)$/iu.test(backend.model)
     && (!strict?.isPinnedModel || strict.isPinnedModel(backend.model) === true);
   const supported = !!strict && nativeLogin && pinned && permission === "read-only" && harness.contextMode !== "project";
-  return { adapter, command, explicitMcp: !!mcp, nativeLogin, pinned, supported, contract: supported ? strict.contract : null };
+  return { adapter, command, explicitMcp: !!mcp, nativeLogin, pinned, supported, recovery: supported && strict?.recovery === true, contract: supported ? strict.contract : null };
 }
 
 export function assertToolPolicy(request: RunRequest): void {
   const server = request.mcpServers?.[0];
   const strict = getMcpAdapter(request.target.harness.adapter)?.strict;
+  if (request.toolRecovery && (!strict?.recovery || !server?.enabledTools?.includes(request.toolRecovery.readTool) ||
+      server.enabledTools.length < 2)) throw new Error("Recovery requires a reviewed adapter and a dedicated read tool");
   if (!request.strictTools || !strictToolCapabilities(request.target).supported ||
       !server?.enabledTools?.length || request.mcpServers?.length !== 1 ||
       !["127.0.0.1", "[::1]"].includes(new URL(server.url).hostname) ||

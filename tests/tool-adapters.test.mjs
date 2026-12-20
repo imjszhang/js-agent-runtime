@@ -85,7 +85,7 @@ for(const [adapter,events] of Object.entries(streams))test(adapter+' implements 
   if(adapter===fixture.id)t.after(registerAdapter(fixture,trust));
   const r=request(adapter),[init,begin,done,terminal]=events();
   assert.deepEqual(strictToolCapabilities(r.target),{adapter,command:profiles[adapter].command,
-    explicitMcp:true,nativeLogin:true,pinned:true,supported:true,contract:1});
+    explicitMcp:true,nativeLogin:true,pinned:true,supported:true,recovery:adapter!==fixture.id,contract:1});
   assert.deepEqual(decode(r,init),[{phase:'init',session}]);
   const nativeId=adapter==='codex'?JSON.stringify(['turn',id]):id;
   assert.deepEqual(decode(r,begin,session),[{...start,id:nativeId}]);
@@ -227,4 +227,20 @@ test('unregistering and replacing a decoder cannot change an active session', t=
   channel.event(raw(ask));
   assert.equal(channel.error?.code,'invalid_agent_session');
   assert.equal(channel.capture(),null);
+});
+
+test('a trusted strict extension still has to declare recovery explicitly', t => {
+  t.after(registerAdapter(fixture, trust));
+  const r = request();
+  r.mcpServers[0].enabledTools.push('retrieve');
+  r.toolRecovery = { readTool: 'retrieve' };
+  assert.throws(() => plan(r), /reviewed adapter/);
+});
+
+test('structured retry diagnostics stay separate from completed calls', () => {
+  const r = request('cursor-agent');
+  for (const [type, subtype] of [['connection', 'reconnecting'], ['retry', 'starting'],
+    ['retry', 'resuming'], ['connection', 'reconnected']]) {
+    assert.deepEqual(decode(r, raw({ type, subtype, session_id: session }), session), [{ phase: 'retry' }]);
+  }
 });

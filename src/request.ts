@@ -10,7 +10,7 @@ export function toolNames(value: unknown): string[] {
 }
 
 export function validateRequest(value: unknown): RunRequest {
-  const raw = record(value, "request"); keys(raw, ["runId", "workspace", "prompt", "target", "timeoutMs", "maxOutputBytes", "terminationGraceMs", "stateDir", "mcpServers", "stdioMcpServers", "strictTools"], "request");
+  const raw = record(value, "request"); keys(raw, ["runId", "workspace", "prompt", "target", "timeoutMs", "maxOutputBytes", "terminationGraceMs", "stateDir", "mcpServers", "stdioMcpServers", "strictTools", "toolRecovery"], "request");
   if (typeof raw.prompt !== "string" || !raw.prompt.trim() || raw.prompt.includes("\0")) throw new Error("prompt must be non-empty text without NUL");
   const result: RunRequest = { runId: name(raw.runId, "runId"), workspace: absolute(raw.workspace, "workspace"), prompt: raw.prompt, target: validateTarget(raw.target), timeoutMs: integer(raw.timeoutMs, "timeoutMs", 1, 2_147_483_647) };
   if (raw.maxOutputBytes !== undefined) result.maxOutputBytes = integer(raw.maxOutputBytes, "maxOutputBytes", 1024, 134_217_728);
@@ -19,6 +19,12 @@ export function validateRequest(value: unknown): RunRequest {
   if (raw.strictTools !== undefined) {
     if (raw.strictTools !== true) throw new Error("strictTools must be true when supplied");
     result.strictTools = true;
+  }
+  if (raw.toolRecovery !== undefined) {
+    if (!result.strictTools) throw new Error("Tool recovery requires strict tools");
+    const policy = record(raw.toolRecovery, "toolRecovery");
+    keys(policy, ["readTool"], "toolRecovery");
+    result.toolRecovery = { readTool: toolNames([policy.readTool])[0]! };
   }
   const names = new Set<string>();
   function serverName(value: unknown): string {

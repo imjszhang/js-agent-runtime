@@ -219,6 +219,29 @@ Supply a fresh workspace, a read-only target with native login and a fixed model
 
 For a custom integration use `openToolEndpoint` for transport alone or `createToolSession(plan, options)` with your own transport. The endpoint binds IPv4 loopback, serializes calls and limits requests to 1 MiB by default. Set `maxBodyBytes` and `integersOnly` for stricter input policies. For the low-level session, plan with `strictTools: true` and one explicit loopback server. Pass `session.event` and `session.signal` to `run`. Capture `session.capture()` after authentication at headers, then call `session.invoke(ticket, name, args, rpcId, handle)` and send the JSON result as one text block. Call `session.reject()` on invalid authenticated operations, check `session.finish(result)` and always close both resources. Compact v1 events remain supported. Set `requireRunIdentity: true` to require run IDs, result plan hash and a native terminal event, as the high-level API does.
 
+#### Optional recovery within one live run
+
+For recovery, prefer `runToolSession`. With a custom transport, pass the same live session’s `signal` and unwrapped `event` as `signal` and `onEvent` to `run` exactly once for that plan. An unbound, mismatched or reused pair is rejected before startup. Your trusted endpoint must route every call through that session’s `invoke`.
+
+Check `strictToolCapabilities(target).recovery` and supply a unique, dedicated tool. Include it explicitly in the authorized catalog. Do not give it business logic. The runtime intercepts reads before `handle`. `runToolSession` accepts a plain empty object schema for this tool. Omit arguments and schema combinators. The runtime always checks that the actual input is `{}`.
+
+```js
+const read = {
+  name: 'retrieve', description: 'Read the previous result once if delivery was uncertain.',
+  inputSchema: { type: 'object', properties: {}, additionalProperties: false }
+};
+const result = await runToolSession(
+  { runId, workspace, target, prompt, timeoutMs, toolRecovery: { readTool: read.name } },
+  { serverName: 'inventory', tools: [...tools, read], handle, signal, onReceipt, onDelivery }
+);
+```
+
+In this mode `timeoutMs` bounds the session, including tool waits. Omit `completionTimeoutMs`. The optional synchronous `remainingMs()` returns a nonnegative integer after each application result. Use it to shorten the wait for a lease or shutdown reserve. Revoke authority with `signal` whenever it changes. A replay, reconnect or result read cannot extend the window. The host must still check permissions and current state before acting.
+
+Only the most recent application result is held in memory as serialized JSON. It is discarded at the next application admission or on close. A single empty-argument read returns that snapshot under a distinct call ID. The application cannot fetch an earlier result or use this mechanism across runs. A regular successor may queue but cannot run until the pending delivery is verified. If that queue is already occupied, a second announcement fails. The model must request the read itself. A silent client remains subject to the deadline.
+
+Persist `onDelivery` synchronously like `onReceipt`. It records `waiting` with a monotonic deadline, `retrieved` with both identities, and `retrieval_confirmed` only on an exact native match. `recovered: true` means the original was still outstanding at that point. A subsequent original completion is checked and reported separately as `late_completion`. Missing evidence never produces a synthetic `link`. A pending close records `unconfirmed` with the reason and timing. The session returns application `names` plus separate `reads` and `recovered` counts. Receipt data excludes raw results, IDs and credentials. Transport loss, conflicting evidence, invalid reads and storage errors stop the session. No CLI restart or business retry occurs.
+
 #### Adapter support
 
 `strictToolCapabilities(target)` describes static support. Use `plan` and `probe` to check platform, executable and login. CLI restrictions provide no OS sandbox guarantee.

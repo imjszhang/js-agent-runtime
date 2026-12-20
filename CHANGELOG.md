@@ -5,6 +5,12 @@ during 0.x development, breaking changes increment the minor version.
 
 ## [Unreleased]
 
+- Add opt-in session-bounded tool delivery for strict Cursor, Claude Code and Codex runs. A dedicated zero-argument tool can read the last frozen result once. Its native completion has separate evidence and never replays an application callback.
+- Bind recovery runs to a single live session before startup. Reject missing, mismatched or reused session callbacks.
+- Validate recovery schemas before opening the endpoint. Respect synchronous revocation at receipt and host clock boundaries. A verified match cannot also be recorded as unconfirmed on revocation.
+- Accept one native ChatGPT login notification while waiting for an independent account response. Reject account changes during execution.
+- Recognize structured reconnect and retry notifications in stream-json diagnostics. These events cannot release a pending call or extend its deadline.
+
 ## [0.6.0] - 2026-12-19
 
 - Antigravity adapter v2 selects native ACP for explicit MCP with a cached Google login on POSIX. Recreate older plans. Requests with empty or omitted lists keep print mode, including Gemini API key support.

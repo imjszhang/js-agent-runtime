@@ -25,12 +25,25 @@ export type ToolRunOptions = Omit<ToolSessionOptions, "requireRunIdentity"> &
  */
 export async function runToolSession(input: ToolRunRequest, options: ToolRunOptions, execute = run) {
   const { signal, serverName, serverInfoName = serverName, maxBodyBytes, integersOnly, handle,
-    completionTimeoutMs, onReceipt, onExpired, onTrace, onStart } = options;
+    completionTimeoutMs, onReceipt, onExpired, onDelivery, remainingMs, onTrace, onStart } = options;
   signal?.throwIfAborted();
   if ("mcpServers" in input || "stdioMcpServers" in input || "strictTools" in input || typeof handle !== "function")
     throw new TypeError("Provide one local tool catalog and handler");
   const request = structuredClone(input);
   const tools = structuredClone(options.tools);
+  if (request.toolRecovery) {
+    const { readTool } = request.toolRecovery;
+    const schema = tools.find(t => t.name === readTool)?.inputSchema;
+    if (!schema) throw new TypeError("Recovery requires a dedicated read tool");
+    const { properties, required, additionalProperties } = schema;
+    if (schema.type !== "object" ||
+        Object.keys(schema).some(k => !["type", "properties", "required", "additionalProperties", "title", "description", "$schema"].includes(k)) ||
+        (properties !== undefined && (!properties || typeof properties !== "object" ||
+          Array.isArray(properties) || Object.keys(properties).length > 0)) ||
+        (required !== undefined && (!Array.isArray(required) || required.length > 0)) ||
+        (additionalProperties !== undefined && additionalProperties !== false))
+      throw new TypeError("Expected a zero-argument recovery tool with an empty object schema");
+  }
   const ref = "LOCAL_TOOL_SESSION";
   let session: ReturnType<typeof createToolSession> | undefined;
   const endpoint = await openToolEndpoint({
@@ -47,7 +60,7 @@ export async function runToolSession(input: ToolRunRequest, options: ToolRunOpti
     if (execution.credential || execution.mcpCredentials?.length !== 1 || execution.mcpCredentials[0]?.ref !== ref)
       throw new Error("Unexpected tool session credentials");
     session = createToolSession(execution, {
-      signal, completionTimeoutMs, onReceipt, onExpired, onTrace, requireRunIdentity: true,
+      signal, completionTimeoutMs, onReceipt, onExpired, onDelivery, remainingMs, onTrace, requireRunIdentity: true,
     });
     session.signal.addEventListener("abort", endpoint.close, { once: true });
     onStart?.();
