@@ -159,8 +159,11 @@ export function createToolSession(input: ExecutionPlan, options: ToolSessionOpti
     } catch (e) { fail(e); }
   }
   function arm(call: Call, now: number, fresh: boolean) {
+    check();
     if (fresh) {
       const available = remainingMs ? remainingMs() : request.timeoutMs;
+      barrier(available);
+      check();
       ensure(Number.isSafeInteger(available) && available >= 0, "none", "agent_receipt_failed");
       deadline = Math.min(end, now + available);
     }
@@ -181,6 +184,14 @@ export function createToolSession(input: ExecutionPlan, options: ToolSessionOpti
       void Promise.resolve(value).catch(() => undefined);
       throw new ToolSessionError("agent_receipt_failed");
     }
+  }
+  // A sink can synchronously revoke the session as it commits a match.
+  // Only settle the matching window. A concurrent read needs its own proof.
+  function confirm(id: string, commit: () => void) {
+    const current = window;
+    if (current?.nativeIdHash === id) window = undefined;
+    try { commit(); }
+    catch (e) { if (!closed) window = current; throw e; }
   }
   function native(call: NativeCall) {
     ensure(session && !terminal, "session_mismatch", "invalid_agent_session");
@@ -227,8 +238,10 @@ export function createToolSession(input: ExecutionPlan, options: ToolSessionOpti
     if (known.reads) {
       const original = known.reads;
       ensure(original.outputHash === known.outputHash, "return_mismatch");
-      delivery({ ...known.admission, phase: "retrieval_confirmed", originalIdHash: original.key,
-        outputHash: known.outputHash, recovered: !original.completed });
+      const receipt = { ...known.admission, phase: "retrieval_confirmed" as const, originalIdHash: original.key,
+        outputHash: known.outputHash, recovered: !original.completed };
+      confirm(id, () => delivery(receipt));
+      if (closed) return;
       if (!original.completed) {
         original.recovered = true;
         names.push(original.name);
@@ -238,7 +251,9 @@ export function createToolSession(input: ExecutionPlan, options: ToolSessionOpti
       known.completed = true;
       note("retrieval_confirmed", id);
     } else {
-      persist({ ...known.admission, phase: "link", outputHash: known.outputHash });
+      const receipt = { ...known.admission, phase: "link" as const, outputHash: known.outputHash };
+      confirm(id, () => persist(receipt));
+      if (closed) return;
       known.completed = true;
       names.push(known.name);
       note("completed", id);
@@ -316,9 +331,10 @@ export function createToolSession(input: ExecutionPlan, options: ToolSessionOpti
       call.reserved = true;
       if (call === next) {
         note("queued", call.key);
-        await new Promise<void>(resolve => { wake = resolve; });
         check();
+        await new Promise<void>(resolve => { wake = resolve; });
       }
+      check();
       // Recheck the body after the wait. No callback or admission while held.
       ensure(call === pending && !call.admission && !terminal, "admission_order");
       ensure(toolArgumentsHash(args) === call.argsHash, "argument_mismatch");
@@ -328,6 +344,7 @@ export function createToolSession(input: ExecutionPlan, options: ToolSessionOpti
           call.argsHash === toolArgumentsHash({}) && deadline !== undefined, "invalid_result_read");
         const { text } = snapshot;
         delivery({ ...admission, phase: "retrieved", originalIdHash: call.reads.key, outputHash: call.reads.outputHash });
+        check();
         call.admission = admission;
         call.outputHash = call.reads.outputHash;
         const now = performance.now();

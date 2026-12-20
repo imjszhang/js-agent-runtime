@@ -31,6 +31,19 @@ export async function runToolSession(input: ToolRunRequest, options: ToolRunOpti
     throw new TypeError("Provide one local tool catalog and handler");
   const request = structuredClone(input);
   const tools = structuredClone(options.tools);
+  if (request.toolRecovery) {
+    const { readTool } = request.toolRecovery;
+    const schema = tools.find(t => t.name === readTool)?.inputSchema;
+    if (!schema) throw new TypeError("Recovery requires a dedicated read tool");
+    const { properties, required, additionalProperties } = schema;
+    if (schema.type !== "object" ||
+        Object.keys(schema).some(k => !["type", "properties", "required", "additionalProperties", "title", "description", "$schema"].includes(k)) ||
+        (properties !== undefined && (!properties || typeof properties !== "object" ||
+          Array.isArray(properties) || Object.keys(properties).length > 0)) ||
+        (required !== undefined && (!Array.isArray(required) || required.length > 0)) ||
+        (additionalProperties !== undefined && additionalProperties !== false))
+      throw new TypeError("Expected a zero-argument recovery tool with an empty object schema");
+  }
   const ref = "LOCAL_TOOL_SESSION";
   let session: ReturnType<typeof createToolSession> | undefined;
   const endpoint = await openToolEndpoint({

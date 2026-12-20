@@ -194,3 +194,69 @@ test('recovery requires a strict plan, exact catalog, sync sink and no other dea
   await assert.rejects(runToolSession(input, { ...options, onDelivery() {}, completionTimeoutMs: 1 }, never), /delivery sink/);
   await assert.rejects(runToolSession(input, { ...options, tools: tools.slice(0, 1), onDelivery() {} }, never), /dedicated/);
 });
+
+test('a cancelled read cannot arm a new wait after its admission receipt', async () => {
+  const controller = new AbortController();
+  const phases = [];
+  const r = exercise(targets[0], async ({ native, call }) => {
+    native(first);
+    await call(first);
+    native(read);
+    await call(read);
+  }, { signal: controller.signal, onDelivery(e) {
+    phases.push(e.phase);
+    if (e.phase === 'retrieved') controller.abort();
+  } });
+  await assert.rejects(r.result);
+  assert.deepEqual(phases, ['waiting', 'retrieved', 'unconfirmed']);
+  assert.deepEqual(r.effects, ['apply']);
+});
+
+test('revocation during the host clock sample cannot publish a fresh wait', async () => {
+  const controller = new AbortController();
+  const r = exercise(targets[0], async ({ native, call }) => {
+    native(first);
+    await call(first);
+  }, { signal: controller.signal, remainingMs() { controller.abort(); return 1000; } });
+  await assert.rejects(r.result);
+  assert.deepEqual(r.deliveries, []);
+  assert.deepEqual(r.effects, ['apply']);
+});
+
+test('a recovery tool cannot shadow a catalog operation with parameters', async () => {
+  let entered = false;
+  const bad = { name: 'retrieve', inputSchema: { type: 'object', properties: { id: { type: 'string' } }, required: ['id'] } };
+  await assert.rejects(runToolSession(request(targets[0]), {
+    serverName: 'counter', tools: [tools[0], bad], handle() {}, onDelivery() {},
+  }, async () => { entered = true; throw new Error('executor started'); }), /empty|zero-argument/);
+  assert.equal(entered, false);
+});
+
+
+for (const stop of ['link', 'retrieval_confirmed']) test('revoke inside ' + stop + ' does not contradict a confirmed receipt', async () => {
+  const controller = new AbortController();
+  const phases = [];
+  function save(e) {
+    phases.push(e.phase);
+    if (e.phase === stop) controller.abort();
+  }
+  const r = exercise(targets[0], async ({ native, call }) => {
+    native(first);
+    const value = await call(first);
+    if (stop === 'link') native(first, value);
+    else { native(read); native(read, await call(read)); }
+  }, { signal: controller.signal, onDelivery: save, onReceipt: save });
+  await assert.rejects(r.result);
+  assert.equal(phases.at(-1), stop);
+  assert.deepEqual(r.effects, ['apply']);
+});
+
+test('a rejected clock promise cannot authorize a wait or leak an unhandled rejection', async () => {
+  const r = exercise(targets[0], async ({ native, call }) => {
+    native(first);
+    await call(first);
+  }, { remainingMs: async () => { throw new Error('invalid async clock'); } });
+  await assert.rejects(r.result, { code: 'agent_receipt_failed' });
+  assert.deepEqual(r.deliveries, []);
+  await delay(5);
+});

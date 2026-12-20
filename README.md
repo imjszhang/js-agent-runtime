@@ -221,7 +221,7 @@ For a custom integration use `openToolEndpoint` for transport alone or `createTo
 
 #### Optional recovery within one live run
 
-Check `strictToolCapabilities(target).recovery` and supply a unique, dedicated tool. Include it explicitly in the authorized catalog. Do not give it business logic. The runtime intercepts reads before `handle`.
+Check `strictToolCapabilities(target).recovery` and supply a unique, dedicated tool. Include it explicitly in the authorized catalog. Do not give it business logic. The runtime intercepts reads before `handle`. `runToolSession` accepts a plain empty object schema for this tool. Omit arguments and schema combinators. The runtime always checks that the actual input is `{}`.
 
 ```js
 const read = {

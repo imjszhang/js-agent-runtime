@@ -54,7 +54,16 @@ async function fixture([root, binary, base, ...args]) {
   if (app) {
     // Keep the child's stdout blocking. Writing our mock account reply to
     // a shared descriptor can put it in nonblocking mode on macOS.
-    proc.stdout.pipe(process.stdout, { end: false });
+    if (existsSync(join(root, 'lose-reply'))) {
+      // Suppress exactly one notification after a successful business call.
+      // The App Server and both subsequent delivery paths remain native.
+      createInterface({ input: proc.stdout }).on('line', line => {
+        const event = JSON.parse(line), item = event.params?.item;
+        if (event.method === 'item/completed' && item?.type === 'dynamicToolCall' && item.tool === wire[1]) {
+          writeFileSync(join(root, 'dropped'), '1', { flag: 'wx' });
+        } else process.stdout.write(line + '\n');
+      });
+    } else proc.stdout.pipe(process.stdout, { end: false });
     const input = createInterface({ input: process.stdin });
     proc.on('exit', () => { input.close(); process.stdin.pause(); });
     for await (const line of input) {
@@ -155,13 +164,18 @@ async function exercise() {
     const start = events.find(e => e.type === 'thread.started');
     assert.ok(start && !start.model && !start.cwd);
     console.log('exec control: thread start lacks model/cwd, native tool count', observed.length);
-    for (round = 1; round <= 4; round++) {
+    for (round = 1; round <= 5; round++) {
       index = 0;
-      const receipts = [], trace = [];
+      const receipts = [], trace = [], delivery = [];
+      const recover = round === 5;
+      if (recover) writeFileSync(join(root, 'lose-reply'), '1');
       const { tools, handle, snapshot } = createInventory();
       const target = { name: 'codex', harness, backend: { auth: 'chatgpt', model, codexHome } };
-      const result = await runToolSession({ ...request, target }, { serverName: 'inventory', tools,
+      const recovery = recover ? { toolRecovery: { readTool: names[2] } } : {};
+      const result = await runToolSession({ ...request, target, ...recovery }, { serverName: 'inventory', tools,
+        ...(recover && { onDelivery: event => delivery.push(event) }),
         handle(name, args) {
+          if (recover) assert.notEqual(name, names[2]);
           const reply = handle(name, args);
           return round === 4 ? sample(sizes[names.indexOf(name)]) : reply;
         },
@@ -170,12 +184,25 @@ async function exercise() {
       assert.ifError(errors[0]);
       assert.equal(index, 4);
       assert.ok(!existsSync(marker), 'an inherited MCP command was started');
-      assert.deepEqual(result.names, names);
       assert.deepEqual(snapshot(), { quantity: 8, changes: 1 });
+      assert.ok(!existsSync(request.stateDir));
+      if (recover) {
+        assert.ok(existsSync(join(root, 'dropped')));
+        assert.deepEqual(result.names, names.slice(0, 2));
+        assert.equal(result.reads, 1);
+        assert.equal(result.recovered, 1);
+        assert.deepEqual(receipts, ['admitted', 'returned', 'link', 'admitted', 'returned']);
+        assert.deepEqual(delivery.map(e => e.phase), ['waiting', 'waiting', 'retrieved', 'waiting', 'retrieval_confirmed']);
+        assert.equal(delivery[2].originalIdHash, delivery[1].nativeIdHash);
+        assert.equal(delivery[4].outputHash, delivery[2].outputHash);
+        assert.equal(delivery[4].recovered, true);
+        console.log('isolated App Server lost notification: verified one recovery, one mutation');
+        continue;
+      }
+      assert.deepEqual(result.names, names);
       assert.deepEqual(receipts, names.flatMap(() => ['admitted', 'returned', 'link']));
       assert.deepEqual(trace, ['runtime_started', 'initialized',
         ...names.flatMap(() => ['started', 'rpc', 'admitted', 'returned', 'completed']), 'terminal']);
-      assert.ok(!existsSync(request.stateDir));
       console.log('isolated App Server', round, snapshot(), 'receipts', receipts.length,
         round === 4 ? 'verified sizes ' + sizes.join('/') : '');
     }

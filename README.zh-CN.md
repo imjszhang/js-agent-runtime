@@ -221,7 +221,7 @@ const { sessionId, names } = await runToolSession(
 
 #### 可选的原会话结果取回
 
-先检查 `strictToolCapabilities(target).recovery`。在本次工具名单明确提供一个独立的空参数工具，专供取回上次结果。Runtime 拦截该工具，调用不会进入业务 `handle`。
+先检查 `strictToolCapabilities(target).recovery`。在本次工具名单明确提供一个独立的空参数工具，专供取回上次结果。Runtime 拦截该工具，调用不会进入业务 `handle`。`runToolSession` 要求取回工具使用简单的空对象定义，不能声明业务参数或组合条件。每次取回都要核对实参为 `{}`。
 
 ```js
 const read = {
