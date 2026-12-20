@@ -72,6 +72,7 @@ for (const server of start.params.mcpServers) {
   await rpc('initialize',{protocolVersion:'2025-11-25'});
   child.stdin.write(JSON.stringify({jsonrpc:'2.0',method:'notifications/initialized',params:{}})+'\n');
   if (scenario==='no-discovery' || scenario==='early-call') continue;
+  if (scenario==='partial-discovery' && server.name==='second') continue;
   const {tools} = await rpc('tools/list',{});
   audit({name:server.name,tools:tools.map(x=>x.name)});
   servers.push({name:server.name,rpc,tools});
@@ -96,6 +97,11 @@ if (mode==='oversize') {console.log('x'.repeat(65000));await next(iter);}
 if (mode==='duplicate') {console.log('{"jsonrpc":"2.0","id":4,"id":4,"result":{"stopReason":"end_turn"}}');await next(iter);}
 if (scenario==='early-call') {
   update({sessionUpdate:'tool_call',title:'MCP Tool view',toolCallId:'private-fixture-metadata-id'});
+  await next(iter);
+}
+if (scenario==='partial-discovery') {
+  const title = 'MCP Tool '+(mode==='unlisted'?'read':'secret');
+  update({sessionUpdate:'tool_call',title,toolCallId:'private-fixture-metadata-id'});
   await next(iter);
 }
 let count=0;

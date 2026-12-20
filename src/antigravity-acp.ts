@@ -164,7 +164,7 @@ export class AntigravityAcp implements OutputParser {
         const allowed = tool && this.bridges.some(b => b.listed && b.names.has(tool));
         const prior = this.calls.get(id);
         if (!allowed || prior) {
-          const listed = this.bridges.some(b => b.listed);
+          const known = tool && this.bridges.some(b => b.names.has(tool));
           // Revoke before notifying observers. A title and even a rejected
           // identifier can contain private data. Project only closed facts.
           this.fail("Unknown or duplicate tool");
@@ -172,7 +172,7 @@ export class AntigravityAcp implements OutputParser {
           for (const call of this.calls.values()) if (call.stage !== "completed") outstanding++;
           return [{ type: "diagnostic", data: {
             code: "acp_tool_rejected", titleValid: !!tool,
-            catalog: !tool ? "unchecked" : !listed ? "unlisted" : allowed ? "match" : "outside",
+            catalog: !tool ? "unchecked" : allowed ? "match" : known ? "unlisted" : "outside",
             duplicateId: !!prior, priorStage: prior?.stage ?? null, outstanding,
           } }];
         }
