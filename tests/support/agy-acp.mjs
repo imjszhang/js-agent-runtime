@@ -120,7 +120,34 @@ for (const server of servers) {
   }
 }
 update({sessionUpdate:'agent_message_chunk',content:{type:'text',text:'completed '+count}});
-reply(prompt.id,{stopReason:mode==='cancelled'?'cancelled':'end_turn'});
+const counters = {inputTokens:12257,outputTokens:33,cachedReadTokens:0,cachedWriteTokens:0,
+  thoughtTokens:31,totalTokens:12290,debug:'private-fixture-metadata'};
+const snapshot = turnUsage => update({sessionUpdate:'usage_update',used:124552,size:1048576,
+  _meta:{antigravity:{turnUsage,account:'private-fixture-metadata'}}});
+let usage;
+if (mode.startsWith('usage-') || mode==='cancelled' || mode==='late') {
+  usage = counters;
+  if (mode==='usage-repeat') {
+    snapshot({...counters,inputTokens:4,totalTokens:37});
+    snapshot(counters);
+    snapshot(counters);
+  }
+  if (mode==='usage-conflict') snapshot({...counters,cachedReadTokens:1});
+  if (mode==='usage-split') {
+    usage={inputTokens:16085,outputTokens:481,cachedReadTokens:10906,cachedWriteTokens:0,
+      thoughtTokens:400,totalTokens:27472};
+    snapshot(usage);
+    snapshot(usage);
+  }
+  if (mode==='usage-invalid') usage={...counters,thoughtTokens:99};
+  if (mode==='usage-partial') {
+    snapshot(counters);
+    usage={inputTokens:12257,outputTokens:33,totalTokens:12290};
+  }
+  if (mode==='usage-update-only') { snapshot(counters); usage=undefined; }
+  if (mode==='usage-context') update({sessionUpdate:'usage_update',used:124552,size:1048576});
+}
+reply(prompt.id,{stopReason:mode==='cancelled'?'cancelled':'end_turn',usage});
 const close = await next(iter);
 assert.equal(close.method,'session/close');
 assert.equal(close.params.sessionId,sessionId);

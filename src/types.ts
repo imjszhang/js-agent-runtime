@@ -57,6 +57,8 @@ export type ExecutionPlan = AdapterPlan & {
 export type Usage = {
   inputTokens: number; outputTokens: number; totalTokens: number;
   cachedInputTokens: number | null; reasoningTokens: number | null;
+  /** Optional cache writes already included in input. Omission is not zero. */
+  cachedWriteTokens?: number | null;
 };
 export type EventType = "started" | "message" | "tool" | "usage" | "raw" | "diagnostic" | "completed" | "failed" | "cancelled" | "timed_out";
 export type RuntimeEvent = { schemaVersion: 1; runId: string; sequence: number; time: string; type: EventType; data: unknown };

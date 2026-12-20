@@ -171,8 +171,28 @@ for(const mode of ['no-permission','replay','other-tool','no-once','builtin','fo
     }});
     const {local}=await check();
     assert.equal(result.status,mode==='timeout'?'timed_out':mode==='abort'?'cancelled':'failed',result.error);
+    assert.equal(result.usage,null);
     const count=(local.match(/call view/g)??[]).length;
     assert.equal(count,['replay','cancelled','late','tool-error','timeout'].includes(mode)?1:0);
     assert.doesNotMatch(local,/call secret/);
   });
 }
+
+const measured = {inputTokens:12257,outputTokens:33,totalTokens:12290,cachedInputTokens:0,
+  cachedWriteTokens:0,reasoningTokens:31};
+for (const [mode,expected] of Object.entries({
+  terminal:measured,repeat:measured,context:measured,conflict:null,invalid:null,'update-only':null,
+  partial:{...measured,cachedInputTokens:null,cachedWriteTokens:null,reasoningTokens:null},
+  split:{inputTokens:26991,outputTokens:481,totalTokens:27472,cachedInputTokens:10906,cachedWriteTokens:0,reasoningTokens:400},
+})) test('ACP terminal usage, '+mode,options,async t=>{
+  const {request,runtime,events,check}=await fixture(t);
+  const result=await run(plan({...request,prompt:'usage-'+mode}),runtime);
+  assert.equal(result.status,'completed',result.error);
+  assert.equal(result.text,'completed 1');
+  assert.deepEqual(result.usage,expected);
+  assert.equal(result.cost,null);
+  assert.deepEqual(events.map(e=>e.type),['started','tool','tool','message','completed']);
+  assert.doesNotMatch(JSON.stringify([events,result]),/private-fixture|turnUsage|124552|1048576/);
+  const {local}=await check();
+  assert.equal((local.match(/call view/g)??[]).length,1);
+});
