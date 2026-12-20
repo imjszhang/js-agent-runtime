@@ -40,6 +40,8 @@ function fixture(t) {
     return manifest;
   }
   const manifest = pack();
+  env.EXPECTED_SHA = commit;
+  env.EXPECTED_INTEGRITY = manifest.integrity;
   const execFile = (file, args, options) => {
     if (file === 'git') return args[0] === 'rev-parse' ? `${commit}\n` : '';
     return execFileSync(file, args, options);
@@ -104,6 +106,19 @@ for (const [name, change] of [
     await assert.rejects(publishRelease({ ...publishOptions(f), fetch: () => assert.fail('Registry must not be called'), spawn: () => assert.fail('Must not publish') }), /OIDC/);
   });
 }
+
+test('preparation works without a prior review and a publication pins both reviewed values', async t => {
+  const f = fixture(t);
+  const { EXPECTED_SHA, EXPECTED_INTEGRITY, ...env } = f.env;
+  assert.equal(verifyRelease({ ...f, env }).integrity, EXPECTED_INTEGRITY);
+  for (const supplied of [{}, { EXPECTED_SHA }, { EXPECTED_INTEGRITY },
+    { EXPECTED_SHA: 'b'.repeat(40), EXPECTED_INTEGRITY },
+    { EXPECTED_SHA, EXPECTED_INTEGRITY: 'sha512-other' }]) {
+    await assert.rejects(publishRelease({ ...publishOptions(f), env: { ...env, ...supplied },
+      fetch: () => assert.fail('Registry must not be called'), spawn: () => assert.fail('Must not publish'),
+    }), /reviewed source commit and tarball integrity/);
+  }
+});
 
 test('an already-published identical version is idempotent and does not read or move its old dist-tag', async t => {
   const f = fixture(t), calls = [];
@@ -172,6 +187,10 @@ for (const [name, newline] of [['LF', '\n'], ['CRLF', '\r\n']]) test(`workflow d
   assert.doesNotMatch(prepare, /id-token: write/);
   assert.match(publish, /if: \$\{\{ inputs.publish \}\}/);
   assert.match(publish, /environment: npm/);
+  for (const input of ['expected_sha', 'expected_integrity']) {
+    assert.ok(prepare.includes(input + ':'));
+    assert.ok(publish.includes(input.toUpperCase() + ': ${{ inputs.' + input + ' }}'));
+  }
   assert.match(publish, /id-token: write/);
   assert.doesNotMatch(workflow, /NODE_AUTH_TOKEN|NPM_TOKEN|secrets\./);
 });

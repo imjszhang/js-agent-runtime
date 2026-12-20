@@ -69,6 +69,11 @@ export async function publishRelease({
   }
   if (env.NODE_AUTH_TOKEN || env.NPM_TOKEN) throw new Error('Publishing must use OIDC without npm token environment variables');
   const release = verifyRelease({ root, env, execFile });
+  // A second dispatch builds again. Require both values from the reviewed
+  // preparation before any registry access, even if the version is unchanged.
+  if (env.EXPECTED_SHA !== env.GITHUB_SHA || env.EXPECTED_INTEGRITY !== release.integrity) {
+    throw new Error('Publish requires the reviewed source commit and tarball integrity');
+  }
   const versionURL = new URL(`${encodeURIComponent(release.name)}/${encodeURIComponent(release.version)}`, registry);
   const readVersion = () => {
     versionURL.searchParams.set('verification', `${Date.now()}`);

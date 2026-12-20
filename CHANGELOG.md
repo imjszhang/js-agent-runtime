@@ -5,6 +5,8 @@ during 0.x development, breaking changes increment the minor version.
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-20
+
 - Report verified Antigravity ACP terminal usage with optional cache writes. Normalize separate cache counts only when the native total matches exactly. Treat updates as corroboration only. Missing or inconsistent counters leave usage unknown without changing tool behavior.
 - Add opt-in session-bounded tool delivery for strict Cursor, Claude Code and Codex runs. A dedicated zero-argument tool can read the last frozen result once. Its native completion has separate evidence and never replays an application callback.
 - Bind recovery runs to a single live session before startup. Reject missing, mismatched or reused session callbacks.

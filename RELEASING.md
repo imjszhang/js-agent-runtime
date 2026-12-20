@@ -8,16 +8,17 @@ Use Node 24 and npm 11.19.1 for release preparation. Commit the intended version
 
 The workflow accepts only `main` and `release/0.2`, and always checks out the original workflow SHA. `release/0.2` is the maintenance line based on v0.2.3; do not accidentally include unreleased main features in a patch release. Confirm the chosen branch contains precisely the intended changes.
 
-First run preparation without publishing:
+Set `VERSION` to the exact package version. First run preparation without publishing.
 
 ```sh
-gh workflow run publish.yml --ref main -f version=<exact-version> -f publish=false
+gh workflow run publish.yml --ref main -f version="$VERSION" -f publish=false
 ```
 
-After reviewing the intended source and passing checks, publish:
+Download `npm-release-candidate` from that preparation. Check the source, tests and tarball. Copy the full `sourceCommit` and `integrity` (including `sha512-`) from its reviewed `manifest.json` into `REVIEWED_SHA` and `REVIEWED_INTEGRITY`. The separate publishing dispatch rebuilds and rejects either mismatch before registry access. If either value changes, review a fresh preparation before proceeding.
 
 ```sh
-gh workflow run publish.yml --ref main -f version=<exact-version> -f publish=true
+gh workflow run publish.yml --ref main -f version="$VERSION" -f publish=true \
+  -f expected_sha="$REVIEWED_SHA" -f expected_integrity="$REVIEWED_INTEGRITY"
 ```
 
 For a maintenance release, use `--ref release/0.2`. Ordinary pushes, tags, PRs and preparation-only runs never publish. Stable versions use `latest`; prerelease versions use their alpha/beta/rc/mcp channel. The publication job alone has `id-token: write` and uses the `npm` environment. That environment allows only the two release branches and has no per-release approval or wait timer.
