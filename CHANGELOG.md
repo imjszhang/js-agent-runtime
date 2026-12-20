@@ -5,6 +5,10 @@ during 0.x development, breaking changes increment the minor version.
 
 ## [Unreleased]
 
+## [0.7.1] - 2026-12-20
+
+- Emit a bounded ACP tool rejection diagnostic after revocation. Preserve the existing failure and enforcement rules. The diagnostic omits tool names, titles, identifiers, arguments and raw packets. It distinguishes an unlisted grant on one server from an unknown tool even when another server has listed its tools.
+
 ## [0.7.0] - 2026-12-20
 
 - Report verified Antigravity ACP terminal usage with optional cache writes. Normalize separate cache counts only when the native total matches exactly. Treat updates as corroboration only. Missing or inconsistent counters leave usage unknown without changing tool behavior.

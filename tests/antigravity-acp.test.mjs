@@ -196,3 +196,78 @@ for (const [mode,expected] of Object.entries({
   const {local}=await check();
   assert.equal((local.match(/call view/g)??[]).length,1);
 });
+
+for (const [mode, titleValid, catalog, priorStage] of [
+  ['reject-title', false, 'unchecked', null],
+  ['reject-other', true, 'outside', null],
+  ['reject-id', true, 'match', 'completed'],
+  ['reject-both', true, 'outside', 'completed'],
+  ['reject-pending', true, 'match', 'new'],
+]) {
+  test('ACP reports only bounded rejection facts for '+mode, options, async t => {
+    const {request, runtime, events, check} = await fixture(t);
+    request.prompt = mode;
+    const result = await run(plan(request), runtime);
+    const {local} = await check();
+    const priorCount = mode === 'reject-pending' ? 0 : 1;
+    assert.equal(result.status, 'failed');
+    assert.match(result.error, /Unknown or duplicate tool/);
+    assert.equal(result.usage, null);
+    assert.equal((local.match(/call view/g) ?? []).length, priorCount);
+    assert.equal(events.filter(e => e.type === 'tool').length, 2 * priorCount);
+    const diagnostic = events.filter(e => e.type === 'diagnostic').map(e => e.data);
+    assert.deepEqual(diagnostic, [{
+      code:'acp_tool_rejected', titleValid, catalog, duplicateId:priorStage !== null, priorStage,
+      outstanding:mode === 'reject-pending' ? 1 : 0,
+    }]);
+    assert.doesNotMatch(JSON.stringify(diagnostic), /private-fixture|call-1|rawInput|sessionId/);
+    assert.equal(events.at(-1).type, 'failed');
+  });
+}
+
+test('ACP does not misclassify a declaration before tools/list as an unknown name', options, async t => {
+  const {request, runtime, events, check} = await fixture(t);
+  runtime.env.ACP_SCENARIO = 'early-call';
+  const result = await run(plan(request), runtime);
+  assert.equal(result.status, 'failed');
+  assert.deepEqual(events.filter(e => e.type === 'diagnostic').map(e => e.data), [{
+    code:'acp_tool_rejected', titleValid:true, catalog:'unlisted', duplicateId:false,
+    priorStage:null, outstanding:0,
+  }]);
+  assert.doesNotMatch((await check()).local, /call /);
+});
+
+for (const catalog of ['unlisted', 'outside']) {
+  test('ACP classifies '+catalog+' by the owning server during partial discovery', options, async t => {
+    const {dir, request, runtime, events, check} = await fixture(t);
+    const second = join(dir, 'second.audit');
+    request.stdioMcpServers = [grant, {name:'second', enabledTools:['read']}];
+    runtime.trustedStdioMcp.second = {
+      command:process.execPath, args:[request.target.harness.executable,'local',second], enabledTools:['read'],
+    };
+    runtime.env.ACP_SCENARIO = 'partial-discovery';
+    request.prompt = catalog;
+    const result = await run(plan(request), runtime);
+    assert.equal(result.status, 'failed');
+    assert.match(result.error, /Unknown or duplicate tool/);
+    assert.equal(result.usage, null);
+    const {local, rows} = await check();
+    assert.deepEqual(rows.filter(r => r.tools), [{name:'local_work', tools:['view']}]);
+    assert.doesNotMatch(local + await readFile(second, 'utf8'), /call /);
+    assert.deepEqual(events.filter(e => e.type === 'diagnostic').map(e => e.data), [{
+      code:'acp_tool_rejected', titleValid:true, catalog, duplicateId:false, priorStage:null, outstanding:0,
+    }]);
+    assert.equal(events.at(-1).type, 'failed');
+  });
+}
+
+test('ACP permits the same tool twice with independent declarations and updates', options, async t => {
+  const {request, runtime, events, check} = await fixture(t);
+  request.prompt = 'twice';
+  const result = await run(plan(request), runtime);
+  assert.equal(result.status, 'completed', result.error);
+  assert.equal((await check()).local.match(/call view/g).length, 2);
+  assert.equal(events.some(e => e.type === 'diagnostic'), false);
+  const ids = events.filter(e => e.type === 'tool').map(e => e.data.toolCallId);
+  assert.deepEqual(ids, ['call-1', 'call-1', 'call-2', 'call-2']);
+});

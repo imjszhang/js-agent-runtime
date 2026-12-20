@@ -161,7 +161,21 @@ export class AntigravityAcp implements OutputParser {
       requireFrame(this.stage === "session/prompt" && nonempty(id), "Unexpected tool event");
       if (kind === "tool_call") {
         const tool = typeof update.title === "string" && /^MCP Tool ([A-Za-z0-9_-]{1,64})$/u.exec(update.title)?.[1];
-        requireFrame(tool && this.bridges.some(b => b.listed && b.names.has(tool)) && !this.calls.has(id), "Unknown or duplicate tool");
+        const allowed = tool && this.bridges.some(b => b.listed && b.names.has(tool));
+        const prior = this.calls.get(id);
+        if (!allowed || prior) {
+          const known = tool && this.bridges.some(b => b.names.has(tool));
+          // Revoke before notifying observers. A title and even a rejected
+          // identifier can contain private data. Project only closed facts.
+          this.fail("Unknown or duplicate tool");
+          let outstanding = 0;
+          for (const call of this.calls.values()) if (call.stage !== "completed") outstanding++;
+          return [{ type: "diagnostic", data: {
+            code: "acp_tool_rejected", titleValid: !!tool,
+            catalog: !tool ? "unchecked" : allowed ? "match" : known ? "unlisted" : "outside",
+            duplicateId: !!prior, priorStage: prior?.stage ?? null, outstanding,
+          } }];
+        }
         this.calls.set(id, { tool, stage: "new" });
       }
       const call = this.calls.get(id);

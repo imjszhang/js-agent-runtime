@@ -71,7 +71,8 @@ for (const server of start.params.mcpServers) {
   await rpc('server/discover',{_meta:{}});
   await rpc('initialize',{protocolVersion:'2025-11-25'});
   child.stdin.write(JSON.stringify({jsonrpc:'2.0',method:'notifications/initialized',params:{}})+'\n');
-  if (scenario==='no-discovery') continue;
+  if (scenario==='no-discovery' || scenario==='early-call') continue;
+  if (scenario==='partial-discovery' && server.name==='second') continue;
   const {tools} = await rpc('tools/list',{});
   audit({name:server.name,tools:tools.map(x=>x.name)});
   servers.push({name:server.name,rpc,tools});
@@ -94,14 +95,28 @@ if (mode==='identity') {send({method:'session/update',params:{sessionId:'wrong',
 if (mode==='no-end') process.exit(0);
 if (mode==='oversize') {console.log('x'.repeat(65000));await next(iter);}
 if (mode==='duplicate') {console.log('{"jsonrpc":"2.0","id":4,"id":4,"result":{"stopReason":"end_turn"}}');await next(iter);}
+if (scenario==='early-call') {
+  update({sessionUpdate:'tool_call',title:'MCP Tool view',toolCallId:'private-fixture-metadata-id'});
+  await next(iter);
+}
+if (scenario==='partial-discovery') {
+  const title = 'MCP Tool '+(mode==='unlisted'?'read':'secret');
+  update({sessionUpdate:'tool_call',title,toolCallId:'private-fixture-metadata-id'});
+  await next(iter);
+}
 let count=0;
 for (const server of servers) {
-  for (const {name} of server.tools) {
+  const tools = mode==='twice' ? [...server.tools,...server.tools] : server.tools;
+  for (const {name} of tools) {
     const id = 40 + ++count;
-    const toolCallId = 'call-'+count;
+    const toolCallId = mode==='reject-pending' ? 'private-fixture-metadata-id' : 'call-'+count;
     const title = mode==='builtin' ? 'Run command' : 'MCP Tool '+name;
     const toolCall = {toolCallId,title,status:'in_progress'};
     update({sessionUpdate:'tool_call',...toolCall});
+    if (mode==='reject-pending') {
+      update({sessionUpdate:'tool_call',...toolCall,rawInput:{private:'private-fixture-metadata'}});
+      await next(iter);
+    }
     const call = n => server.rpc('tools/call',{name:n,arguments:{mode}});
     if (mode==='no-permission') await call(name);
     const options = [{optionId:'always',kind:'allow_always'}, {optionId:'deny',kind:'reject_once'}];
@@ -117,6 +132,14 @@ for (const server of servers) {
       else assert.deepEqual(result.content,[{type:'text',text:'remote [REDACTED]'}]);
     }
     update({sessionUpdate:'tool_call_update',toolCallId,status:'completed'});
+    if (mode.startsWith('reject-')) {
+      const duplicate = ['reject-id','reject-both'].includes(mode);
+      const name = mode==='reject-title' ? 'private-fixture-metadata command'
+        : ['reject-other','reject-both'].includes(mode) ? 'MCP Tool private-fixture-metadata' : title;
+      update({sessionUpdate:'tool_call', toolCallId:duplicate ? toolCallId : 'private-fixture-metadata-new',
+        title:name, rawInput:{private:'private-fixture-metadata'}});
+      await next(iter);
+    }
   }
 }
 update({sessionUpdate:'agent_message_chunk',content:{type:'text',text:'completed '+count}});

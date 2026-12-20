@@ -375,6 +375,8 @@ Use `adapter: 'antigravity'` with an installed `agy` executable and either `{aut
 
 #### Explicit tools over ACP
 
+When an ACP tool announcement fails the existing identity or catalog check, the runtime revokes the session and emits one `diagnostic` event with `code: "acp_tool_rejected"`. Its `titleValid` flag describes the expected title format. `catalog` is `unchecked` for a malformed title, `outside` for a name absent from the granted catalogs, `unlisted` for a granted tool whose server has yet to list it to the client, or `match` for a listed tool. `duplicateId` and `priorStage` (null for a new ID) describe reuse. `outstanding` counts prior declarations without completed status, including ones awaiting permission. These fields contain no raw identifiers or tool inputs. They cannot authorize execution, retry, or usage estimates.
+
 With a nonempty `mcpServers` or `stdioMcpServers` list the v2 adapter runs `agy acp`. Recreate plans made with v1. Use POSIX, a trusted CLI, `agy-login`, an exact model ID available to that account and a staged workspace without root `.agents`, `.agent` or `.gemini` entries. Any `reasoningEffort` must match the model suffix. API keys, `bypass`, project context and `strictTools` are unsupported on this route. Both sandboxed permission modes deny native file, shell and web access in the session settings. Grant only the MCP actions appropriate for the task.
 
 HTTP servers use the [existing request format](#explicit-mcp-servers). For a local stdio service, start with the [example request](examples/antigravity-mcp.json). The host binds each name to a trusted executable only at `run()`.
