@@ -375,6 +375,8 @@ Windows 垫片源码位于 `src/cursor-shell-win.cs`；在 Windows 上使用 `np
 
 #### 通过 ACP 显式挂载工具
 
+ACP 新工具声明未通过身份或目录检查时，运行时先撤销会话，再发出一条代码为 `acp_tool_rejected` 的 `diagnostic` 事件。`titleValid` 表示标题格式是否匹配。`catalog` 分为未核验（`unchecked`）、尚未列出（`unlisted`）、目录外（`outside`）和匹配（`match`）。`duplicateId` 和 `priorStage` 记录编号是否重复及此前阶段，新编号的阶段为空。`outstanding` 统计此前尚未收到完成状态的声明，包括等待许可的声明。诊断不含原始编号与工具输入，不能据此授权、重试或推算用量。
+
 适配器 v2 在 `mcpServers` 或 `stdioMcpServers` 非空时运行 `agy acp`。请重新生成 v1 计划。此路径需要 POSIX、可信的 CLI、`agy-login` 和该账号可用的完整模型 ID。暂存工作区根目录不能有 `.agents`、`.agent` 或 `.gemini`。若传入 `reasoningEffort`，它必须与模型后缀一致。ACP 路径不支持 API Key、`bypass`、项目上下文或 `strictTools`。两种沙箱权限都在会话设置中禁用原生命令、文件和网页访问，调用方应按任务要求单独授权 MCP 工具。
 
 HTTP 服务沿用[现有请求格式](#显式-mcp-服务)。本地 stdio 服务可参考[请求示例](examples/antigravity-mcp.json)。宿主只在 `run()` 时将名称绑定到可信程序。

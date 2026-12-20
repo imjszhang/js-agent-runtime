@@ -9,7 +9,7 @@ import { absolute, envName, keys, nativeExecutable, overlaps, record } from "./v
 import type { AdapterPlan, ExecutionPlan, RunRequest } from "./types.js";
 
 export { getAdapter, registerAdapter, listAdapters } from "./registry.js";
-export const RUNTIME_VERSION = "0.7.0";
+export const RUNTIME_VERSION = "0.7.1-rc.1";
 function validateAdapterPlan(p: AdapterPlan, request: RunRequest, state: string): void {
   const raw = record(p, "adapter plan"); keys(raw, ["process", "files", "credential", "mcpCredentials"], "adapter plan");
   const proc = record(p.process, "process"); keys(proc, ["executable", "args", "cwd", "stdin", "env"], "process");
