@@ -1,5 +1,5 @@
 import { sha256 } from "./snapshot.js";
-import { CODEX_PROVIDER, CODEX_STRICT_VERSION, checkIsolation, checkThread, codexToolName, toolName } from "./codex-tools.js";
+import { CODEX_PROVIDER, CODEX_STRICT_VERSION, checkIsolation, checkThread, codexCallId, codexToolName, toolName } from "./codex-tools.js";
 import { ensure, nonempty, row, toolArgumentsHash, ToolSessionError, type Row } from "./tool-events.js";
 import type { InteractiveParser, ToolPort } from "./tool-stdio.js";
 import type { ParsedOutput, RunRequest } from "./types.js";
@@ -132,7 +132,7 @@ export function createCodexApp(request: RunRequest): InteractiveParser {
           ensure(latest?.outputHash && !latest.readIssued && !Object.keys(args).length, "invalid_result_read");
           latest.readIssued = true;
           entry.reads = latest;
-        } else latest = entry;
+        }
         active.add(entry);
         calls.set(id, entry);
       }
@@ -171,6 +171,8 @@ export function createCodexApp(request: RunRequest): InteractiveParser {
       if (result.failed || port.signal.aborted) return;
       call.outputHash = sha256(text);
       if (call.reads) ensure(call.outputHash === call.reads.outputHash, "return_mismatch");
+      // Only a business return replaces the last recoverable snapshot.
+      else if (!port.isNotice?.(codexCallId(turnId, callId))) latest = call;
       port.send({ id, result: { success: true, contentItems: [{ type: "inputText", text }] } });
     }).catch(fail);
   }

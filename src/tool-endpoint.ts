@@ -6,6 +6,8 @@ import type { AddressInfo } from "node:net";
 
 type Row = Record<string, unknown>;
 export type ToolDefinition = { name: string; description?: string; inputSchema: Row };
+export type ToolRejection = "rpc_invalid" | "rpc_concurrent" | "rpc_disconnected" | "rpc_failed" |
+  "rpc_cancelled" | "bridge_timeout" | "bridge_closed" | "id_conflict";
 export type ToolEndpointOptions = {
   tools: readonly ToolDefinition[];
   /** The consumer validates each tool's arguments and authorizes business effects. */
@@ -14,7 +16,7 @@ export type ToolEndpointOptions = {
   /** Synchronously capture the native announcement before reading the body. */
   capture?: () => string | null;
   /** Revoke the strict session on an invalid authenticated operation or lost reply. */
-  reject?: () => void;
+  reject?: (reason: ToolRejection) => void;
   maxBodyBytes?: number;
   integersOnly?: boolean;
   serverName?: string;
@@ -49,23 +51,24 @@ export async function openToolEndpoint(options: ToolEndpointOptions): Promise<To
   const token = secret(), bearer = Buffer.from("Bearer " + token), session = secret();
   const seen = new Set<string | number>();
   let protocol: string | undefined, ready = false, revoked = false, epoch = 0;
+  let activeId: string | number | undefined;
   let active: Promise<unknown> | undefined, closing: Promise<void> | undefined;
   const server = createServer({ requestTimeout: 10_000, headersTimeout: 5_000 }, (req, res) => {
     res.setHeader("Cache-Control", "no-store");
     let authenticatedPost = false, operation = false;
-    function invalidate() {
+    function invalidate(reason: ToolRejection) {
       if (!revoked && reject) {
         revoked = true;
         // Notify the coordinator immediately. A throwing hook must not leave
         // the port open or crash the process in the HTTP event listener.
-        try { void Promise.resolve(reject()).catch(() => undefined); } catch { /* already revoked */ }
+        try { void Promise.resolve(reject(reason)).catch(() => undefined); } catch { /* already revoked */ }
         void close();
       }
     }
-    function fail(status: number) {
+    function fail(status: number, reason: ToolRejection = "rpc_invalid") {
       res.writeHead(status, { Connection: "close" });
       res.end();
-      if (authenticatedPost) invalidate();
+      if (authenticatedPost) invalidate(reason);
     }
     const h = req.headers;
     if (revoked || req.url !== "/mcp") return fail(404);
@@ -79,7 +82,7 @@ export async function openToolEndpoint(options: ToolEndpointOptions): Promise<To
     if (req.method === "DELETE" && protocol) {
       if (active && reject) {
         fail(409);
-        return invalidate();
+        return invalidate("bridge_closed");
       }
       revoked = true;
       res.writeHead(204);
@@ -95,7 +98,7 @@ export async function openToolEndpoint(options: ToolEndpointOptions): Promise<To
     const initial = protocol, version = epoch, busy = Boolean(active);
     let ticket: string | null;
     try { ticket = capture?.() ?? null; } catch { return fail(500); }
-    res.on("close", () => { if (operation && !res.writableEnded) invalidate(); });
+    res.on("close", () => { if (operation && !res.writableEnded) invalidate("rpc_disconnected"); });
     const chunks: Buffer[] = [];
     let size = 0;
     req.on("data", (chunk: Buffer) => {
@@ -126,15 +129,27 @@ export async function openToolEndpoint(options: ToolEndpointOptions): Promise<To
         res.end();
         return;
       }
+      if (reject && ready && method === "notifications/cancelled" && id === undefined) {
+        // A cancellation carries no authority. Do not store client-supplied text
+        // or treat a late notification as cancellation of a different request.
+        res.writeHead(202);
+        res.end();
+        if (activeId !== undefined && params.requestId === activeId)
+          invalidate(params.reason === "bridge_timeout" || params.reason === "bridge_closed"
+            ? params.reason : "rpc_cancelled");
+        return;
+      }
       if (!(typeof id === "number" && Number.isSafeInteger(id) ||
         typeof id === "string" && id.length && id.length <= 128)) return fail(400);
-      if (seen.has(id) || seen.size >= 16_384) return fail(409);
+      if (seen.has(id)) return fail(409, "id_conflict");
+      if (seen.size >= 16_384) return fail(409);
       seen.add(id);
       if (method === "initialize" && !protocol) {
         if (typeof params.protocolVersion !== "string" || !/^\d{4}-\d{2}-\d{2}$/u.test(params.protocolVersion))
           return fail(400);
         protocol = params.protocolVersion;
         res.setHeader("Mcp-Session-Id", session);
+        if (reject) res.setHeader("X-JS-Agent-Cancel", "1");
         return reply({ protocolVersion: protocol, capabilities: { tools: {} }, serverInfo: { name: serverName, version: "1" } });
       }
       if (!ready) return fail(409);
@@ -142,11 +157,12 @@ export async function openToolEndpoint(options: ToolEndpointOptions): Promise<To
       const { name, arguments: args = {} } = params;
       if (!operation || typeof name !== "string" || !names.has(name)) return fail(403);
       if (!keys(params, ["name", "arguments"]) || !object(args)) return fail(400);
-      if (active || busy || version !== epoch) return fail(409);
+      if (active || busy || version !== epoch) return fail(409, "rpc_concurrent");
 
       // Register the promise before invoking user code, even for a synchronous
       // abort from the callback. A lost HTTP reply cannot undo an admitted call.
       epoch++;
+      activeId = id;
       active = Promise.resolve().then(() => handle(name, args, id, ticket));
       try {
         const text = JSON.stringify(await active);
@@ -154,8 +170,9 @@ export async function openToolEndpoint(options: ToolEndpointOptions): Promise<To
         reply({ content: [{ type: "text", text }] });
       } catch {
         reply({ isError: true, content: [{ type: "text", text: "Tool failed" }] });
-        invalidate();
+        invalidate("rpc_failed");
       } finally {
+        activeId = undefined;
         active = undefined;
       }
     });

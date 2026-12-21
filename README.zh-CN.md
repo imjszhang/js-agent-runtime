@@ -242,6 +242,14 @@ const result = await runToolSession(
 
 `onDelivery` 与 `onReceipt` 均须同步持久化。前者记录等待起点和截止时间 `waiting`、绑定原调用的取回 `retrieved`、独立核验的完成 `retrieval_confirmed`。其中 `recovered: true` 表示此时原完成仍缺失。之后到达的原完成单独核验为 `late_completion`，不补造 `link`。未确认关闭时记录 `unconfirmed` 及原因。结果中的 `names` 仅统计业务调用，另列 `reads` 和 `recovered`。回执不保存明文结果、原始编号和凭据。连接中断、证据冲突、非法取回及落盘失败均停止会话。
 
+#### 在等待期间提示模型取回结果
+
+串行客户端可以设置 `toolRecovery: { readTool: read.name, onPending: "request_read" }`。默认仍允许一条后续请求排队。启用后，下一条合法的普通 RPC 到达时，如果上一份结果仍未确认，Runtime 直接返回含 `status: "not_executed"`、`reason: "previous_result_unconfirmed"`、`readTool` 和提示文字的 JSON。该请求永远不进入 `handle`。指示模型用空参数 `{}` 调用指定工具一次，按取回的原结果重新决策。程序不会重发任何业务操作。
+
+请独立保存 `not_executed` 和 `notice_confirmed` 两条交付回执。它们绑定未执行的请求、提示原文的摘要和上一份结果的身份，仅计入 `notices`，无业务准入和原生关联。原始完成或单独核实的取回才能确认原结果，继续前还要核实提示自身的原生完成。提示和迟到的完成均不延长原期限。恢复证据冲突、重复尝试或缺失都停止会话。
+
+严格端点区分客户端取消（`rpc_cancelled`）、桥关闭和超时、连接丢失（`rpc_disconnected`）、并发（`rpc_concurrent`）、重复编号、已认证的无效请求和处理失败。内置 stdio 桥仅向支持该机制的本机端点发送规定的原因值。单凭断连无法推断触发原因或业务执行结果。
+
 #### 适配器支持范围
 
 `strictToolCapabilities(target)` 只判断静态能力，平台、程序和登录由 `plan`、`probe` 另行检查。CLI 权限不能替代系统隔离。

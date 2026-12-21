@@ -5,6 +5,9 @@ during 0.x development, breaking changes increment the minor version.
 
 ## [Unreleased]
 
+- Add opt-in `toolRecovery.onPending: "request_read"` for strict sessions. A blocked successor can receive a verified non-execution notice so the agent can request the original result without repeating a callback.
+- Distinguish explicit local MCP cancellation, bridge closure, disconnection, concurrency and invalid requests in bounded diagnostics.
+
 ## [0.7.1] - 2026-12-20
 
 - Emit a bounded ACP tool rejection diagnostic after revocation. Preserve the existing failure and enforcement rules. The diagnostic omits tool names, titles, identifiers, arguments and raw packets. It distinguishes an unlisted grant on one server from an unknown tool even when another server has listed its tools.

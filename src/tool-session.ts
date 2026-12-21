@@ -1,3 +1,4 @@
+import type { ToolRejection } from "./tool-endpoint.js";
 import { performance } from "node:perf_hooks";
 import { sha256 } from "./snapshot.js";
 import { assertPlan } from "./plan.js";
@@ -9,13 +10,17 @@ import type { ExecutionPlan, RuntimeEvent, RunResult } from "./types.js";
 
 // A recovery plan may only start through the session that owns its event
 // stream. Keep this one-use binding out of serialized plans and public options.
-const recoverySessions = new WeakMap<AbortSignal, { planHash: string; event: (e: Event) => void }>();
+type NoticeCheck = (nativeId: string) => boolean;
+const recoverySessions = new WeakMap<AbortSignal, {
+  planHash: string; event: (e: Event) => void; isNotice: NoticeCheck;
+}>();
 
-export function claimRecoverySession(planHash: string, signal?: AbortSignal, onEvent?: unknown): void {
+export function claimRecoverySession(planHash: string, signal?: AbortSignal, onEvent?: unknown): NoticeCheck {
   const session = signal && recoverySessions.get(signal);
   if (!signal || signal.aborted || !session || session.planHash !== planHash || session.event !== onEvent)
     throw new TypeError("Tool recovery requires an unused matching session signal and event handler");
   recoverySessions.delete(signal);
+  return session.isNotice;
 }
 
 type Admission = { name: string; nativeIdHash: string; rpcIdHash: string; argsHash: string; sessionHash: string };
@@ -32,13 +37,19 @@ type Read = Admission & { originalIdHash: string; outputHash: string };
 export type ToolDeliveryReceipt =
   | (Window & { phase: "waiting" })
   | (Window & { phase: "unconfirmed"; ms: number; traceN: number; reason: "deadline" | "closed" })
+  | (Read & { phase: "not_executed" | "notice_confirmed" })
   | (Read & { phase: "retrieved" })
   | (Read & { phase: "retrieval_confirmed"; recovered: boolean })
   | (Admission & { phase: "late_completion"; outputHash: string });
+/** A transport reply with no application callback, never a substitute for a result. */
+export type ToolRecoveryNotice = {
+  status: "not_executed"; reason: "previous_result_unconfirmed"; readTool: string; message: string;
+};
 type Call = {
   name: string; key: string; argsHash: string; reserved?: boolean;
   admission?: Admission; outputHash?: string; completed?: boolean; returnedMs?: number;
   reads?: Call; readIssued?: boolean; recovered?: boolean;
+  noticeFor?: Call; notified?: boolean;
 };
 type Event = Pick<RuntimeEvent, "type" | "data"> & Partial<Pick<RuntimeEvent, "runId">>;
 type Result = Pick<RunResult, "status" | "exitCode" | "sessionId"> & Partial<Pick<RunResult, "runId" | "planHash">>;
@@ -92,7 +103,11 @@ export function createToolSession(input: ExecutionPlan, options: ToolSessionOpti
   // never enters receipts or diagnostics, and is discarded on close/admission.
   let snapshot: { call: Call; text: string } | undefined;
   let window: Window | undefined;
-  let reads = 0, recovered = 0;
+  // A declined successor still owes its own native echo. It never becomes
+  // pending application work, even if the original completes immediately.
+  let notice: Call | undefined;
+  const requestRead = request.toolRecovery?.onPending === "request_read";
+  let reads = 0, recovered = 0, notices = 0;
   const end = start + request.timeoutMs;
   const key = () => pending?.key ?? (session ? sha256(session) : digest(null));
   function note(phase: string, id = key(), now = performance.now()) {
@@ -145,6 +160,7 @@ export function createToolSession(input: ExecutionPlan, options: ToolSessionOpti
     const now = performance.now();
     if (readTool && now >= (deadline ?? end)) {
       expired = true;
+      if (notice && !window) throw new ToolSessionError("unverified_agent_tools", "notice_unconfirmed");
       if (!window) throw new ToolSessionError("agent_timeout");
       unresolved("deadline", now);
       throw new ToolSessionError("unverified_agent_tools", "completion_unconfirmed");
@@ -217,7 +233,7 @@ export function createToolSession(input: ExecutionPlan, options: ToolSessionOpti
       if (known) { note("replay", id); return; }
       const announced: Call = { key: id, name: call.name, argsHash: call.argsHash };
       ensure(!pending || pending.outputHash, "admission_order");
-      ensure(!next, "overlap_limit");
+      ensure(!next && !notice, "overlap_limit");
       if (call.name === readTool) {
         // No business successor may be displaced. A read has its own native
         // identity, exact empty input and one chance to confirm the snapshot.
@@ -226,8 +242,12 @@ export function createToolSession(input: ExecutionPlan, options: ToolSessionOpti
         announced.reads = snapshot.call;
         snapshot.call.readIssued = true;
         pending = announced;
-      } else if (pending) next = announced;
-      else pending = announced;
+      } else if (pending) {
+        // A second ordinary request cannot trigger another notice or
+        // displace an already issued read. Require a fresh decision later.
+        ensure(!requestRead || (!pending.notified && !pending.reads), "invalid_result_read");
+        next = announced;
+      } else pending = announced;
       calls.set(id, announced);
       note("started", id);
       return;
@@ -236,6 +256,17 @@ export function createToolSession(input: ExecutionPlan, options: ToolSessionOpti
     if (known.completed) {
       ensure(known.outputHash === call.outputHash, "duplicate_conflict", "conflicting_agent_replay");
       note("replay", id);
+      return;
+    }
+    if (known === notice && known.noticeFor) {
+      ensure(known.admission && known.outputHash === call.outputHash, "return_mismatch");
+      delivery({ ...known.admission, phase: "notice_confirmed", originalIdHash: known.noticeFor.key,
+        outputHash: known.outputHash });
+      if (closed) return;
+      known.completed = true;
+      notice = undefined;
+      notices++;
+      note("notice_confirmed", id);
       return;
     }
     ensure((known === pending || pending?.reads === known || known.recovered) &&
@@ -303,7 +334,7 @@ export function createToolSession(input: ExecutionPlan, options: ToolSessionOpti
         if (item.phase === "init") { session = item.session; note("initialized"); }
         else if (item.phase === "started" || item.phase === "completed") native(item);
         else if (item.phase === "terminal") {
-          ensure(!terminal && !pending, "unpaired");
+          ensure(!terminal && !pending && !notice, "unpaired");
           terminal = true;
           note("terminal");
         } else note(item.phase);
@@ -319,14 +350,14 @@ export function createToolSession(input: ExecutionPlan, options: ToolSessionOpti
     const candidate = next ?? pending;
     return !closed && !expired && !terminal && candidate && !candidate.reserved ? candidate.key : null;
   }
-  function reject() {
+  function reject(reason?: ToolRejection) {
     if (!closed) {
-      try { note("rpc_blocked"); } catch (e) { fail(e); return; }
-      fail(new ToolSessionError("unverified_agent_tools", "early_rpc"));
+      try { note("rpc_blocked", (next?.reserved ? next : notice)?.key); } catch (e) { fail(e); return; }
+      fail(new ToolSessionError("unverified_agent_tools", reason ?? "early_rpc"));
     }
   }
   async function invoke<T>(ticket: string | null, name: string, args: Record<string, unknown>, rpcId: string | number,
-                           handle: (session: string, signal: AbortSignal) => Promise<T> | T): Promise<T> {
+                           handle: (session: string, signal: AbortSignal) => Promise<T> | T): Promise<T | ToolRecoveryNotice> {
     try {
       check();
       const call = next ?? pending;
@@ -341,6 +372,27 @@ export function createToolSession(input: ExecutionPlan, options: ToolSessionOpti
       ensure((Number.isSafeInteger(rpcId) || (typeof rpcId === "string" && rpcId.length)) && !rpcIds.has(rpcIdHash), "id_conflict");
       rpcIds.add(rpcIdHash);
       call.reserved = true;
+      const admission = { name, nativeIdHash: call.key, rpcIdHash, argsHash: call.argsHash, sessionHash: sha256(session) };
+      if (call === next && requestRead) {
+        ensure(readTool && snapshot && pending === snapshot.call && window?.nativeIdHash === pending.key &&
+          !pending.readIssued && !pending.notified && deadline !== undefined, "invalid_result_read");
+        const reply: ToolRecoveryNotice = {
+          status: "not_executed", reason: "previous_result_unconfirmed", readTool,
+          message: "This call did not run. Call the read tool once with {}, then decide again.",
+        };
+        const outputHash = sha256(JSON.stringify(reply));
+        notice = call;
+        next = undefined;
+        pending.notified = true;
+        call.noticeFor = pending;
+        call.admission = admission;
+        call.outputHash = outputHash;
+        delivery({ ...admission, phase: "not_executed", originalIdHash: pending.key, outputHash });
+        check();
+        note("not_executed", call.key);
+        check();
+        return reply;
+      }
       if (call === next) {
         note("queued", call.key);
         check();
@@ -350,7 +402,6 @@ export function createToolSession(input: ExecutionPlan, options: ToolSessionOpti
       // Recheck the body after the wait. No callback or admission while held.
       ensure(call === pending && !call.admission && !terminal, "admission_order");
       ensure(toolArgumentsHash(args) === call.argsHash, "argument_mismatch");
-      const admission = { name, nativeIdHash: call.key, rpcIdHash, argsHash: call.argsHash, sessionHash: sha256(session) };
       if (call.reads) {
         ensure(snapshot && call.reads === snapshot.call && call.reads.outputHash &&
           call.argsHash === toolArgumentsHash({}) && deadline !== undefined, "invalid_result_read");
@@ -404,15 +455,17 @@ export function createToolSession(input: ExecutionPlan, options: ToolSessionOpti
       ensure(result.status === "completed" && result.exitCode === 0, "none",
         result.status === "timed_out" ? "agent_timeout" : "agent_failed");
       ensure(!fullIdentity || terminal, "unpaired");
-      ensure(session && session === result.sessionId && !pending && names.length && names.length + reads === calls.size, "unpaired");
-      return { sessionId: session, names: [...names], ...(readTool && { reads, recovered }) };
+      ensure(session && session === result.sessionId && !pending && !notice && names.length &&
+        names.length + reads + notices === calls.size, "unpaired");
+      return { sessionId: session, names: [...names], ...(readTool && { reads, recovered }), ...(requestRead && { notices }) };
     } catch (e) { fail(e); throw fault ?? e; }
     finally { close(); }
   }
   if (options.signal?.aborted) cancel();
   else options.signal?.addEventListener("abort", cancel, { once: true });
   if (readTool && !closed) {
-    recoverySessions.set(signal, { planHash, event });
+    recoverySessions.set(signal, { planHash, event,
+      isNotice: id => !!session && !!calls.get(digest([session, id]))?.noticeFor });
     alarm();
   }
   return { signal, event, capture, invoke, reject, finish, close, get error() { return fault; } };

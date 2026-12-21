@@ -16,7 +16,10 @@
     "strictTools": {"const": true},
     "toolRecovery": {
       "type": "object", "additionalProperties": false, "required": ["readTool"],
-      "properties": {"readTool": {"type": "string", "pattern": "^[A-Za-z0-9_-]{1,64}$"}}
+      "properties": {
+        "readTool": {"type": "string", "pattern": "^[A-Za-z0-9_-]{1,64}$"},
+        "onPending": {"const": "request_read"}
+      }
     },
     "mcpServers": {"type": "array", "maxItems": 16, "items": {"$ref": "#/$defs/mcpServer"}},
     "stdioMcpServers": {"type": "array", "maxItems": 16, "items": {"$ref": "#/$defs/stdioMcpServer"}},

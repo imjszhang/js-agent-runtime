@@ -9,6 +9,7 @@ import { setImmediate as flush } from 'node:timers/promises';
 import {
   createToolSession, openToolEndpoint, plan, probe, run, runProcess, runToolSession, sha256, strictToolCapabilities, toolArgumentsHash,
 } from 'js-agent-runtime';
+import { claimRecoverySession } from '../dist/tool-session.js';
 import { createCodexApp } from '../dist/codex-app.js';
 import { codexToolName, toolName, CODEX_STRICT_VERSION } from '../dist/codex-tools.js';
 import { codexStart, targets } from '../examples/inventory/simulator.mjs';
@@ -75,7 +76,7 @@ test('long tool identifiers round trip through distinct bounded native names', (
 // gate as a real call. The native smoke also exercises stdio and HTTP.
 function harness(options = {}, recovery = false) {
   const catalog = recovery ? [...tools, { name: 'retrieve', inputSchema: { type: 'object' } }] : tools;
-  const request = recovery ? { ...strict, toolRecovery: { readTool: 'retrieve' },
+  const request = recovery ? { ...strict, toolRecovery: { readTool: 'retrieve', ...(recovery === 'notice' && { onPending: 'request_read' }) },
     mcpServers: [{ ...server, enabledTools: catalog.map(t => t.name) }] } : strict;
   const execution = plan(request);
   const reports = [], writes = [], effects = [], receipts = [];
@@ -86,6 +87,7 @@ function harness(options = {}, recovery = false) {
   event('started', {});
   let ended = false, failed = false;
   app.connect({
+    isNotice: recovery ? claimRecoverySession(execution.planHash, session.signal, session.event) : undefined,
     signal: session.signal, end() { ended = true; }, fail() { failed = true; },
     send(p) { writes.push(p); }, report(p) { reports.push(p); event('raw', p); },
     async catalog() { return catalog; },
@@ -456,4 +458,35 @@ test('a login notice cannot substitute for account/read, authorize API use or ch
   live.notify('account/updated', notice);
   assert.equal(live.session.error.code, 'invalid_agent_session');
   assert.deepEqual(live.effects, []);
+});
+
+test('App Server preserves the original snapshot across a declined successor and late completion', async () => {
+  for (const late of [true, false]) {
+    const log = [];
+    const h = harness({ onDelivery: r => log.push(r) }, 'notice');
+    await h.ready();
+    h.announce(); h.call();
+    await flush();
+    const original = JSON.stringify(output);
+    const skipped = { ...item, id: 'skipped' };
+    h.announce(skipped);
+    h.call({ ...invocation, callId: skipped.id }, 3);
+    await flush();
+    const notice = h.writes.at(-1).result.contentItems[0].text;
+    assert.equal(JSON.parse(notice).status, 'not_executed');
+    if (late) h.done(completed(original));
+    h.done({ ...completed(notice), id: skipped.id });
+    const read = { ...item, id: 'read-back', tool: 'js_counter__retrieve', arguments: {} };
+    h.announce(read);
+    h.call({ ...invocation, callId: read.id, tool: read.tool, arguments: {} }, 4);
+    await flush();
+    assert.equal(h.writes.at(-1).result.contentItems[0].text, original);
+    h.done({ ...completed(original), id: read.id, tool: read.tool, arguments: {} });
+    h.terminal();
+    const summary = h.finish();
+    assert.equal(summary.recovered, Number(!late));
+    assert.equal(summary.notices, 1);
+    assert.deepEqual(h.effects, ['read']);
+    assert.equal(log.at(-1).phase, 'retrieval_confirmed');
+  }
 });

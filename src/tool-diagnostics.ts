@@ -3,16 +3,17 @@
 import type { ToolTrace } from "./tool-native.js";
 
 const details = new Set([
+  "rpc_invalid", "rpc_concurrent", "rpc_disconnected", "rpc_failed", "rpc_cancelled", "bridge_timeout", "bridge_closed",
   "none", "variant_missing", "variant_mixed", "name_missing", "name_type",
   "provider_missing", "provider_type", "envelope_missing", "envelope_type",
   "arguments_missing", "arguments_type", "id_missing", "id_conflict",
   "session_mismatch", "phase_unknown", "completion_orphan", "completion_order", "return_mismatch",
-  "argument_mismatch", "admission_order", "unpaired", "call_mismatch", "duplicate_conflict",
+  "argument_mismatch", "admission_order", "unpaired", "notice_unconfirmed", "call_mismatch", "duplicate_conflict",
   "parse_failure", "provider_error", "completion_timeout", "early_rpc", "overlap_limit", "completion_unconfirmed", "invalid_result_read",
 ]);
 const phases = new Set([
   "runtime_started", "initialized", "discovery", "started", "rpc", "queued", "admitted", "returned",
-  "retrieved", "retrieval_confirmed", "late_completion", "unconfirmed", "completed", "replay", "rpc_blocked", "expired", "retry", "terminal", "cancelled", "timed_out", "failed", "parse_failure",
+  "not_executed", "notice_confirmed", "retrieved", "retrieval_confirmed", "late_completion", "unconfirmed", "completed", "replay", "rpc_blocked", "expired", "retry", "terminal", "cancelled", "timed_out", "failed", "parse_failure",
 ]);
 
 export function validToolDetail(value: unknown): value is string {

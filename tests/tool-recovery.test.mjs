@@ -19,10 +19,12 @@ const next = { name: 'apply', id: 'c', args: {} };
 const original = { count: 42, nested: ['private-value'] };
 const json = JSON.stringify(original);
 
-function exercise(target, scenario, options = {}) {
+function exercise(target, scenario, options = {}, onPending) {
   const facts = [], deliveries = [], trace = [], effects = [];
   const output = structuredClone(original);
-  const result = runToolSession(request(target), {
+  const input = request(target);
+  if (onPending) input.toolRecovery.onPending = onPending;
+  const result = runToolSession(input, {
     tools, serverName: 'counter',
     handle(name) { effects.push(name); return output; },
     onDelivery: e => deliveries.push(e), onReceipt: e => facts.push(e),
@@ -285,4 +287,118 @@ test('a rejected clock promise cannot authorize a wait or leak an unhandled reje
   await assert.rejects(r.result, { code: 'agent_receipt_failed' });
   assert.deepEqual(r.deliveries, []);
   await delay(5);
+});
+
+const declined = { ...next, id: 'private-skipped' };
+const withNotice = (target, scenario, options) => exercise(target, scenario, options, 'request_read');
+for (const target of targets) {
+  const adapter = target.harness.adapter;
+  for (const arrival of ['missing', 'before_rpc', 'before_echo', 'after_echo', 'after_read']) {
+    test(adapter + ' pending notice, original ' + arrival, { timeout: 5000 }, async () => {
+      const direct = arrival === 'before_rpc';
+      const recovered = ['missing', 'after_read'].includes(arrival);
+      const r = withNotice(target, async ({ native, call, effects, deliveries }) => {
+        native(first);
+        const value = await call(first);
+        native(declined);
+        if (direct) native(first, value);
+        const answer = await call(declined);
+        if (direct) {
+          assert.equal(answer, value);
+          native(declined, answer);
+          return;
+        }
+        assert.deepEqual(effects, ['apply']);
+        const notice = JSON.parse(answer);
+        assert.equal(notice.status, 'not_executed');
+        assert.equal(notice.readTool, 'retrieve');
+        assert.equal(notice.reason, 'previous_result_unconfirmed');
+        assert.doesNotMatch(answer, /private/);
+        if (arrival === 'before_echo') native(first, value);
+        native(declined, answer);
+        native(declined, answer);
+        if (arrival === 'after_echo') native(first, value);
+        if (arrival !== 'after_echo') {
+          native(read);
+          const copy = await call(read);
+          assert.equal(copy, json);
+          native(read, copy);
+          if (arrival === 'after_read') native(first, value);
+          const windows = deliveries.filter(d => d.phase === 'waiting');
+          assert.equal(windows[0].deadlineMs, windows[1].deadlineMs);
+        }
+        const a = deliveries.find(d => d.phase === 'not_executed');
+        const b = deliveries.find(d => d.phase === 'notice_confirmed');
+        assert.deepEqual(b, { ...a, phase: 'notice_confirmed' });
+        assert.equal(a.originalIdHash, deliveries[0].nativeIdHash);
+        assert.equal(a.outputHash, sha256(answer));
+        assert.notEqual(a.nativeIdHash, a.originalIdHash);
+        assert.deepEqual(effects, ['apply']);
+        native(next);
+        native(next, await call(next));
+      });
+      const summary = await r.result;
+      assert.equal(summary.notices, Number(!direct));
+      assert.equal(summary.recovered, Number(recovered));
+      assert.deepEqual(summary.names, ['apply', 'apply']);
+      assert.deepEqual(r.effects, summary.names);
+      assert.equal(r.facts.filter(f => f.phase === 'admitted').length, 2);
+      assert.equal(r.facts.filter(f => f.phase === 'link').length, recovered ? 1 : 2);
+      assert.ok(validToolTrace(r.trace, true));
+      assert.doesNotMatch(JSON.stringify([r.facts, r.deliveries, r.trace]), /private/);
+    });
+  }
+}
+
+for (const fault of ['changed', 'no_echo', 'repeat', 'another_read', 'lost_read', 'deadline', 'late_direct']) {
+  test('never authorize through a pending notice with ' + fault, { timeout: 5000 }, async () => {
+    const r = withNotice(targets[0], async ({ native, call, signal }) => {
+      native(first);
+      const value = await call(first);
+      native(declined);
+      const notice = await call(declined);
+      if (fault === 'changed') return native(declined, value);
+      if (fault === 'no_echo') return native(read);
+      if (fault === 'late_direct') native(first, value);
+      if (['deadline', 'late_direct'].includes(fault)) {
+        if (!signal.aborted) await once(signal, 'abort');
+        return;
+      }
+      native(declined, notice);
+      if (fault === 'repeat') return native(next);
+      native(read);
+      const copy = await call(read);
+      if (fault === 'lost_read') return native(next);
+      native(read, copy);
+      native({ ...read, id: 'extra' });
+    }, { remainingMs: () => ['deadline', 'late_direct'].includes(fault) ? 180 : 3000 });
+    await assert.rejects(r.result, e => e.detail === ({
+      changed: 'return_mismatch', no_echo: 'overlap_limit', repeat: 'invalid_result_read',
+      another_read: 'invalid_result_read', lost_read: 'invalid_result_read',
+      deadline: 'completion_unconfirmed', late_direct: 'notice_unconfirmed',
+    })[fault]);
+    assert.deepEqual(r.effects, ['apply']);
+    assert.equal(r.facts.filter(x => x.phase === 'admitted').length, 1);
+  });
+}
+
+test('notice receipts are synchronous barriers, including cancellation inside a sink', async () => {
+  for (const phase of ['not_executed', 'notice_confirmed']) for (const mode of ['cancel', 'throw', 'async']) {
+    const controller = new AbortController();
+    const r = withNotice(targets[0], async ({ native, call }) => {
+      native(first); await call(first);
+      native(declined); native(declined, await call(declined));
+      native(read);
+    }, { signal: controller.signal, onDelivery(d) {
+      if (d.phase !== phase) return;
+      if (mode === 'cancel') controller.abort();
+      if (mode === 'throw') throw Error('fixture');
+      if (mode === 'async') return Promise.resolve();
+    } });
+    await assert.rejects(r.result);
+    assert.deepEqual(r.effects, ['apply']);
+    assert.equal(r.trace.filter(t => t.phase === 'started').length, 2);
+  }
+  const invalid = exercise(targets[0], assert.fail, {}, 'assume_done');
+  await assert.rejects(invalid.result, /onPending/);
 });
