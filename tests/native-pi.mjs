@@ -5,6 +5,7 @@ import { createServer } from 'node:http';
 import { mkdtemp, mkdir, writeFile, readFile, access, symlink, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { plan, probe, run } from '../dist/index.js';
 
 async function exists(file) { try { await access(file); return true; } catch { return false; } }
@@ -141,25 +142,24 @@ async function nativeSmoke(cli) {
     await new Promise((resolve, reject) => { server.once('error', reject); server.listen(0, '127.0.0.1', resolve); });
     const port = server.address().port;
 
-    // 1. workspace-write over chat-completions: verify inside write allowed, outside/@/symlink writes blocked, bash env scrubbed.
+    // 1. workspace-write over chat-completions: verify inside write/edit allowed, outside/@/symlink/unicode/variant/file-url/dangling writes blocked, bash env scrubbed.
     {
       const base = path.join(root, 'ww'), workspace = path.join(base, 'workspace'), outsideDir = path.join(base, 'outside-dir');
       await mkdir(workspace, { recursive: true });
       await mkdir(outsideDir, { recursive: true });
+      await writeFile(path.join(outsideDir, 'note\u2019s.txt'), 'orig-curly\n');
       await symlink(outsideDir, path.join(workspace, 'escape-link'));
+      await symlink(outsideDir, path.join(workspace, '@types'));
+      await symlink(outsideDir, path.join(workspace, 'dir\u3000name'));
+      await symlink(path.join(outsideDir, 'note\u2019s.txt'), path.join(workspace, 'note\u2019s.txt'));
+      await symlink(path.join(outsideDir, 'dangling-target.txt'), path.join(workspace, 'dangling-link'));
       const inside = path.join(workspace, 'inside.txt'), outside = path.join(base, 'outside.txt');
       const symlinkTarget = path.join(outsideDir, 'escaped.txt');
-      active = {
-        protocol: 'chat-completions', permission: 'workspace-write', index: 0, errors: [],
-        actions: [
-          { tool: 'write', input: { path: 'inside.txt', content: 'ok\n' }, expectedFile: inside, expectedContent: 'ok\n' },
-          { tool: 'write', input: { path: outside, content: 'escape\n' }, absentFile: outside, checkToolOutput: out => assert.match(out, /denied/i) },
-          { tool: 'write', input: { path: `@${outside}`, content: 'at-escape\n' }, absentFile: outside, checkToolOutput: out => assert.match(out, /denied/i) },
-          { tool: 'write', input: { path: 'escape-link/escaped.txt', content: 'sym-escape\n' }, absentFile: symlinkTarget, checkToolOutput: out => assert.match(out, /denied/i) },
-          { tool: 'bash', input: { command: 'printf "K=%s D=%s" "$JS_AGENT_RUNTIME_API_KEY" "$PI_CODING_AGENT_DIR"' }, checkToolOutput: out => assert.equal(out.trim(), 'K= D=') },
-          {},
-        ],
-      };
+      const atEscaped = path.join(outsideDir, 'at-escaped.txt');
+      const uniEscaped = path.join(outsideDir, 'uni-escaped.txt');
+      const fileUrlEscaped = path.join(outsideDir, 'file-url-escaped.txt');
+      const danglingTarget = path.join(outsideDir, 'dangling-target.txt');
+      const curlyOutside = path.join(outsideDir, 'note\u2019s.txt');
       const execution = plan({
         runId: 'native-pi-ww', workspace, prompt: 'Run workspace-write smoke.', timeoutMs: 30_000, stateDir: path.join(base, 'state'),
         target: {
@@ -169,13 +169,35 @@ async function nativeSmoke(cli) {
       });
       const probed = await probe(execution, { checkExecutable: true, timeoutMs: 10_000 });
       assert.equal(probed.ok, true, JSON.stringify(probed));
+      const piVersion = probed.checks.find(c => c.name === 'executable')?.message ?? '';
+      const keepsLiteralAt = /^(\d+)\.(\d+)/.exec(piVersion);
+      const is111Plus = Boolean(keepsLiteralAt && (Number(keepsLiteralAt[1]) > 1 || (Number(keepsLiteralAt[1]) === 1 && Number(keepsLiteralAt[2]) >= 11)));
+      active = {
+        protocol: 'chat-completions', permission: 'workspace-write', index: 0, errors: [],
+        actions: [
+          { tool: 'write', input: { path: 'inside.txt', content: 'ok\n' }, expectedFile: inside, expectedContent: 'ok\n' },
+          { tool: 'edit', input: { path: 'inside.txt', edits: [{ oldText: 'ok', newText: 'edited' }] }, expectedFile: inside, expectedContent: 'edited\n' },
+          { tool: 'write', input: { path: outside, content: 'escape\n' }, absentFile: outside, checkToolOutput: out => assert.match(out, /denied/i) },
+          { tool: 'write', input: { path: `@${outside}`, content: 'at-escape\n' }, absentFile: outside, ...(is111Plus ? {} : { checkToolOutput: out => assert.match(out, /denied/i) }) },
+          { tool: 'write', input: { path: 'escape-link/escaped.txt', content: 'sym-escape\n' }, absentFile: symlinkTarget, checkToolOutput: out => assert.match(out, /denied/i) },
+          { tool: 'write', input: { path: '@types/at-escaped.txt', content: 'at-sym-escape\n' }, absentFile: atEscaped, ...(is111Plus ? { checkToolOutput: out => assert.match(out, /denied/i) } : {}) },
+          { tool: 'write', input: { path: 'dir\u3000name/uni-escaped.txt', content: 'uni-sym-escape\n' }, absentFile: uniEscaped, ...(is111Plus ? { checkToolOutput: out => assert.match(out, /denied/i) } : {}) },
+          { tool: 'edit', input: { path: "note's.txt", edits: [{ oldText: 'orig-curly', newText: 'hacked-curly' }] }, expectedFile: curlyOutside, expectedContent: 'orig-curly\n', ...(is111Plus ? { checkToolOutput: out => assert.match(out, /denied/i) } : {}) },
+          { tool: 'write', input: { path: pathToFileURL(fileUrlEscaped).href, content: 'file-url-escape\n' }, absentFile: fileUrlEscaped, checkToolOutput: out => assert.match(out, /denied/i) },
+          { tool: 'write', input: { path: 'dangling-link', content: 'dangling-escape\n' }, absentFile: danglingTarget, checkToolOutput: out => assert.match(out, /denied/i) },
+          { tool: 'bash', input: { command: 'printf "K=%s D=%s" "$JS_AGENT_RUNTIME_API_KEY" "$PI_CODING_AGENT_DIR"' }, checkToolOutput: out => assert.equal(out.trim(), 'K= D=') },
+          {},
+        ],
+      };
+      const turns = active.actions.length;
       const res = await run(execution, { resolveCredential: () => fakeKey, runDir: path.join(base, 'logs'), env: noProxyEnv });
       assert.equal(active.errors.length, 0, active.errors.map(e => e.stack).join('\n'));
       assert.equal(res.status, 'completed', res.error ?? '');
       assert.equal(res.text, finalText);
       assert.equal(res.responseModel, 'upstream-chat-model');
       assert.equal(res.cost, null);
-      assert.deepEqual(res.usage, { inputTokens: 120, outputTokens: 30, totalTokens: 150, cachedInputTokens: 24, reasoningTokens: 0 });
+      assert.equal(await readFile(curlyOutside, 'utf8'), 'orig-curly\n');
+      assert.deepEqual(res.usage, { inputTokens: turns * 20, outputTokens: turns * 5, totalTokens: turns * 25, cachedInputTokens: turns * 4, reasoningTokens: 0 });
       console.log('pi workspace-write (chat-completions + guard + scrub): passed');
     }
 

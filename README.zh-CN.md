@@ -418,7 +418,7 @@ const result = await run(execution, {
 
 ### Pi Agent
 
-使用 `adapter: 'pi'`、已安装的 `pi` 可执行文件（`@earendil-works/pi-coding-agent`，已针对 `1.10.0` 审查），以及 `auth: 'api-key'` 或 `{auth: 'pi-config', model, provider?, piAgentDir?, reasoningEffort?}`。参见 [API 示例](examples/pi-api.json)和[用户配置示例](examples/pi-config.json)。
+使用 `adapter: 'pi'`、已安装的 `pi` 可执行文件（`@earendil-works/pi-coding-agent`，已针对 `1.10.0` 和 `1.11.0` 审查；Pi 适配器版本现为 2，请重新生成旧计划），以及 `auth: 'api-key'` 或 `{auth: 'pi-config', model, provider?, piAgentDir?, reasoningEffort?}`。参见 [API 示例](examples/pi-api.json)和[用户配置示例](examples/pi-config.json)。
 
 `auth: 'api-key'` 使用隔离的临时 `--agent-dir`（`PI_CODING_AGENT_DIR`），内含生成的 `models.json` 和 `settings.json`，并隔离 `HOME`/`XDG_*`，关闭自动重试（`retry.enabled: false`）、缓存预热（`cacheWarming: 'off'`）及项目自动信任（`defaultProjectTrust: 'never'`）。支持全部三种内置协议（`responses` → `openai-responses`、`anthropic-messages` → `anthropic-messages`、`chat-completions` → `openai-completions`），对 `anthropic-messages` 会剥离末尾 `/v1`（与 Claude Code 一致）。Key 仅在执行时注入 `JS_AGENT_RUNTIME_API_KEY`，在 `models.json` 中以 `$JS_AGENT_RUNTIME_API_KEY` 引用。`reasoningEffort` 支持 `none`（`--thinking off`）、`minimal`、`low`、`medium`、`high`、`xhigh` 或 `max`，拒绝 `ultra`。
 
@@ -426,7 +426,7 @@ const result = await run(execution, {
 
 两种认证均运行 `pi --mode json --no-session --offline --no-extensions --no-mcp --no-skills --no-prompt-templates --no-themes --no-context-files --no-approve`，提示词通过 stdin 传入。非空 `mcpServers` 与 `contextMode: 'project'` 会被拒绝。Pi 默认使用 4,000 毫秒的 `terminationGraceMs`。
 
-Pi **没有内置操作系统或文件系统沙箱**。`read-only` 通过 `--tools read,grep,find,ls` 移除所有写入、编辑和 shell 工具（文件读取仍受操作系统用户权限而非沙箱约束）。`workspace-write` 启用 `read`、`edit`、`write`、`grep`、`find`、`ls` 及平台 shell（POSIX 为 `bash`，Windows 为 `powershell`），并通过 `--no-extensions --extension <stateDir>/pi-runtime/guard.mjs` 仅加载单个运行时生成的扩展：一方面通过 `spawnHook` 从 shell 工具环境中移除凭据类变量（`JS_AGENT_RUNTIME_API_KEY`、`PI_CODING_AGENT_DIR`、`*KEY*`、`*TOKEN*`、`*SECRET*`、`*PASSWORD*`、`*CREDENTIAL*`、`*AUTH*`），另一方面限制 `write`/`edit` 工具路径必须位于工作区内（包含 `@` 前缀、`~` 展开、符号链接目标以及运行时状态／认证目录拦截）。**`bash`/`powershell` 执行的 shell 命令不受操作系统沙箱限制**，仍以当前操作系统用户权限访问文件系统和网络。`bypass` 允许不受限的 `write`/`edit` 与 shell 路径，但仍会清理 shell 工具环境中的凭据类变量。
+Pi **没有内置操作系统或文件系统沙箱**。`read-only` 通过 `--tools read,grep,find,ls` 移除所有写入、编辑和 shell 工具（文件读取仍受操作系统用户权限而非沙箱约束）。`workspace-write` 启用 `read`、`edit`、`write`、`grep`、`find`、`ls` 及平台 shell（POSIX 为 `bash`，Windows 为 `powershell`），并通过 `--no-extensions --extension <stateDir>/pi-runtime/guard.mjs` 仅加载单个运行时生成的扩展：一方面通过 `spawnHook` 从 shell 工具环境中移除凭据类变量（`JS_AGENT_RUNTIME_API_KEY`、`PI_CODING_AGENT_DIR`、`*KEY*`、`*TOKEN*`、`*SECRET*`、`*PASSWORD*`、`*CREDENTIAL*`、`*AUTH*`），另一方面通过 `createWriteToolDefinition`/`createEditToolDefinition` 的自定义 `operations` 直接校验 Pi 解析后的真实目标路径（拦截越界写入／编辑，覆盖 `1.10.0` 的 `@` 前缀路径、`1.11.0` 的字面 `@`／Unicode 空格路径、`edit` 候选拼写、`file://` URL、符号链接与悬空符号链接以及运行时状态／认证目录）。**`bash`/`powershell` 执行的 shell 命令不受操作系统沙箱限制**，仍以当前操作系统用户权限访问文件系统和网络。`bypass` 允许不受限的 `write`/`edit` 与 shell 路径，但仍会清理 shell 工具环境中的凭据类变量。
 
 成功完成要求：与请求工作区匹配的 `session` 头、最终助手消息 `stopReason: "stop"`、`agent_end`（`willRetry: false`）、`agent_settled`（`aborted: false`）、`agent_settled` 后无多余事件，且退出码为 0。由于 `pi --mode json` 在助手 `error`、`aborted`、`length` 或 `deferred` 终止原因下仍可能以退出码 0 退出，非 `stop` 终态都会判定为失败。用量累加已完成的轮次（`inputTokens = input + cacheRead + cacheWrite`，`outputTokens = output`，`cachedInputTokens = cacheRead`，`reasoningTokens = reasoning ?? null`）；若出现有输出却报零 token、工具内嵌套用量或压缩用量导致统计不完整，汇总用量保持 `null`。`cost` 保持 `null`（自定义模型输出合成零费用，目录定价估算不是真实账单）。`responseModel` 记录服务商返回的 `responseModel`，未提供时回退到助手消息的实际 `model`。
 

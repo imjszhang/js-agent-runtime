@@ -5,6 +5,9 @@ during 0.x development, breaking changes increment the minor version.
 
 ## [Unreleased]
 
+- Adapt the `pi` adapter for `@earendil-works/pi-coding-agent@1.11.0` while preserving backward compatibility with `1.10.0`: switch `workspace-write` `guard.mjs` file confinement from `tool_call` path re-parsing to wrapped `createWriteToolDefinition`/`createEditToolDefinition` `operations` with dangling-symlink resolution, closing `1.11.0` `@`-prefix, Unicode-space, and `edit` candidate-spelling symlink escapes as well as `file://` URL and dangling-symlink writes.
+- Bump Pi adapter version to `2` (recreate older plans) and expand `tests/pi.test.mjs` and `tests/native-pi.mjs` regression coverage for both `1.10.0` and `1.11.0`.
+
 ## [0.7.1] - 2026-12-20
 
 - Emit a bounded ACP tool rejection diagnostic after revocation. Preserve the existing failure and enforcement rules. The diagnostic omits tool names, titles, identifiers, arguments and raw packets. It distinguishes an unlisted grant on one server from an unknown tool even when another server has listed its tools.

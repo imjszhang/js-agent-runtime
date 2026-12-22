@@ -119,7 +119,12 @@ test('Pi permissions, reasoning effort mapping, pi-config and strict validation'
 
   const ww = plan(apiRequest('workspace-write'));
   const wwGuard = ww.files.find(f => f.path.endsWith('guard.mjs'));
+  assert.deepEqual(ww.adapter, { id: 'pi', version: '2' });
   assert.ok(wwGuard.content.includes('"confineFileWrites":true'));
+  assert.ok(wwGuard.content.includes('createWriteToolDefinition'));
+  assert.ok(wwGuard.content.includes('createEditToolDefinition'));
+  assert.ok(wwGuard.content.includes('fs.lstatSync'));
+  assert.equal(wwGuard.content.includes('pi.on("tool_call"'), false);
 
   const bp = plan(apiRequest('bypass'));
   const bpGuard = bp.files.find(f => f.path.endsWith('guard.mjs'));
