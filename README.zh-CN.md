@@ -363,7 +363,7 @@ CLI 元数据已针对 Codex `0.163.0-alpha.10.2` 和 Claude Code `2.1.296` 检�
 
 使用 `adapter: 'cursor-agent'`、独立安装的 `cursor-agent` 或 `agent` CLI，以及 `{auth: 'cursor-login', model}` 或 `{auth: 'cursor-api-key', model, apiKeyEnv?}`。Cursor 使用自身原生服务，因此拒绝 provider/protocol/baseURL 字段；默认 Key 引用是 `CURSOR_API_KEY`。参见 [API 示例](examples/cursor-api.json)和[原生登录示例](examples/cursor-login.json)。原生登录支持 macOS Keychain（默认保留当前用户 `HOME`，使 `~/Library/Keychains/login.keychain-db` 开箱可用）；在 Windows 上，设置 `useCurrentUserHomeForLogin: true` 后可使用用户配置目录中的凭据文件。API Key 使用隔离的内存凭据存储。本库不执行登录／登出，也不复制凭据。在 Windows 上，`harness.executable` 必须指向版本目录的 `node.exe`，由适配器传入同目录的 `index.js`，不能指向 `agent.cmd`。
 
-已审查的构建为 `2026.07.23-e383d2b`、`2026.10.22-27dcf5f`、`2026.12.04-3564be9`、`2026.12.14-b001b4d` 和 `2026.12.15-99da7c2`。Cursor 适配器版本现为 7（保留 v6 的显式 MCP 支持），旧计划需要重新生成。版本探测使用原始 CLI、隔离 HOME，且不传 Key 或预加载程序。登录状态确认的是凭据存在，不是订阅使用权限。所有执行都会拒绝工作区根目录中存在 `.cursor` 条目的情况。成功结果要求初始化会话、工作区／认证来源匹配，存在一个成功终结结果，并正常退出。原生用量可能含有生成的零占位值或遗漏重试，init 模型只是显示标签，因此汇总的 `usage`、`cost` 和 `responseModel` 保持 `null`。
+已审查的构建为 `2026.07.23-e383d2b`、`2026.10.22-27dcf5f`、`2026.12.04-3564be9`、`2026.12.14-b001b4d`、`2026.12.15-99da7c2` 和 `2026.12.23-045d656`。Cursor 适配器版本现为 8（保留 v6 的显式 MCP 支持），旧计划需要重新生成。版本探测使用原始 CLI、隔离 HOME，且不传 Key 或预加载程序。登录状态确认的是凭据存在，不是订阅使用权限。所有执行都会拒绝工作区根目录中存在 `.cursor` 条目的情况。成功结果要求初始化会话、工作区／认证来源匹配，存在一个成功终结结果，并正常退出。原生用量可能含有生成的零占位值或遗漏重试，init 模型只是显示标签，因此汇总的 `usage`、`cost` 和 `responseModel` 保持 `null`。
 
 标准权限使用明确工具集合并启用原生沙箱。只读权限默认使用 Ask 模式。授权 MCP 工具时使用 Agent 模式执行已授权的 MCP 操作，本地工作区仍然只读，Shell 与编辑工具仍然禁用。POSIX 上受信任的 bash/zsh 包装程序跳过启动文件，移除工具凭据，同时保留标准代理变量。Windows 上将 `powershell.exe` 和 `pwsh.exe` 垫片置于 PATH 前端，清理凭据类变量，将 `HOME`、`USERPROFILE`、`APPDATA`、`LOCALAPPDATA`、`HOMEDRIVE` 和 `HOMEPATH` 重设为临时状态，并通过 `-NoProfile` 运行 Windows PowerShell。父级 Cursor 登录进程保留显式选择的用户目录。传入 PowerShell 的参数会保留反斜杠、引号和 Unicode。Node 无法在不借助 shell 的情况下启动 `.cmd` 垫片，因此这里使用原生可执行文件，但仍无法拦截 CLI 通过绝对路径启动的 shell。`permission: 'bypass'` 显式使用 `--force` 并禁用沙箱，保留原生 shell/PATH，不提供文件系统隔离。未显式配置服务时，保留默认拒绝 MCP 的规则。原生账号／团队插件、hooks、托管技能和祖先上下文仍可能被加载。文件读取工具并未统一受 shell 沙箱约束，因此不保证读取仅限工作区。
 
@@ -371,7 +371,7 @@ Cursor 专用的可选 harness 字段：
 
 - `useHttp1ForAgent: true` 选择原生 HTTP/1.1 传输设置。
 - `useCurrentUserHomeForLogin` 控制原生登录进程是否保留当前用户的 `HOME`／`USERPROFILE`。在 macOS 上，`cursor-login` 默认按 `true` 处理以开箱访问钥匙串（可显式设为 `false` 以隔离 `HOME`）；在 Windows 上，`cursor-login` 仍要求显式设置 `useCurrentUserHomeForLogin: true`。即使保留真实 `HOME`，`cli-config.json`（通过 `CURSOR_CONFIG_DIR`）、数据／缓存和标准工具 shell 仍保持隔离。由于 Cursor CLI 从 `HOME/.cursor/sandbox.json` 读取用户级沙箱配置，保留真实 `HOME` 时不会加载临时 `stateDir/.cursor/sandbox.json`，而会使用宿主 `~/.cursor/sandbox.json`（若存在）。API Key 和版本探测始终使用隔离 HOME。
-- `nativeStallTimeoutMs` 接受 30,000–300,000 毫秒。此兼容性预加载功能需要显式启用，且只在核对入口文件名、完整 bundle SHA-256 和替换锚点后，修改 `2026.07.23-e383d2b` 的默认停滞超时。它不是官方 CLI 选项，不会修改安装文件。如果不匹配（包括 `2026.10.22-27dcf5f`、`2026.12.04-3564be9`、`2026.12.14-b001b4d` 和 `2026.12.15-99da7c2` bundle），会拒绝执行。预加载程序会在工具运行前移除自身，也不会延长任务总截止时间。
+- `nativeStallTimeoutMs` 接受 30,000–300,000 毫秒。此兼容性预加载功能需要显式启用，且只在核对入口文件名、完整 bundle SHA-256 和替换锚点后，修改 `2026.07.23-e383d2b` 的默认停滞超时。它不是官方 CLI 选项，不会修改安装文件。如果不匹配（包括 `2026.10.22-27dcf5f`、`2026.12.04-3564be9`、`2026.12.14-b001b4d`、`2026.12.15-99da7c2` 和 `2026.12.23-045d656` bundle），会拒绝执行。预加载程序会在工具运行前移除自身，也不会延长任务总截止时间。
 
 Cursor 在规划 shell 包装程序时捕获启动 PATH；元数据检查和执行都使用该 PATH，因此 `options.env.PATH` 不会替换它。PATH 变化后需要重新生成计划。Cursor、OpenCode 和 Antigravity 与 DeepSeek 一样，默认使用 4,000 毫秒终止宽限期，可通过 `terminationGraceMs` 覆盖。可移植测试使用模拟 CLI 和本地测试数据；真实服务验证单独执行，见下文。
 
@@ -426,7 +426,7 @@ const result = await run(execution, {
 
 ### Pi Agent
 
-使用 `adapter: 'pi'`、已安装的 `pi` 可执行文件（`@earendil-works/pi-coding-agent`，已针对 `1.10.0` 审查），以及 `auth: 'api-key'` 或 `{auth: 'pi-config', model, provider?, piAgentDir?, reasoningEffort?}`。参见 [API 示例](examples/pi-api.json)和[用户配置示例](examples/pi-config.json)。
+使用 `adapter: 'pi'`、已安装的 `pi` 可执行文件（`@earendil-works/pi-coding-agent`，已针对 `1.10.0` 和 `1.11.0` 审查；Pi 适配器版本现为 2，请重新生成旧计划），以及 `auth: 'api-key'` 或 `{auth: 'pi-config', model, provider?, piAgentDir?, reasoningEffort?}`。参见 [API 示例](examples/pi-api.json)和[用户配置示例](examples/pi-config.json)。
 
 `auth: 'api-key'` 使用隔离的临时 `--agent-dir`（`PI_CODING_AGENT_DIR`），内含生成的 `models.json` 和 `settings.json`，并隔离 `HOME`/`XDG_*`，关闭自动重试（`retry.enabled: false`）、缓存预热（`cacheWarming: 'off'`）及项目自动信任（`defaultProjectTrust: 'never'`）。支持全部三种内置协议（`responses` → `openai-responses`、`anthropic-messages` → `anthropic-messages`、`chat-completions` → `openai-completions`），对 `anthropic-messages` 会剥离末尾 `/v1`（与 Claude Code 一致）。Key 仅在执行时注入 `JS_AGENT_RUNTIME_API_KEY`，在 `models.json` 中以 `$JS_AGENT_RUNTIME_API_KEY` 引用。`reasoningEffort` 支持 `none`（`--thinking off`）、`minimal`、`low`、`medium`、`high`、`xhigh` 或 `max`，拒绝 `ultra`。
 
@@ -434,7 +434,7 @@ const result = await run(execution, {
 
 两种认证均运行 `pi --mode json --no-session --offline --no-extensions --no-mcp --no-skills --no-prompt-templates --no-themes --no-context-files --no-approve`，提示词通过 stdin 传入。非空 `mcpServers` 与 `contextMode: 'project'` 会被拒绝。Pi 默认使用 4,000 毫秒的 `terminationGraceMs`。
 
-Pi **没有内置操作系统或文件系统沙箱**。`read-only` 通过 `--tools read,grep,find,ls` 移除所有写入、编辑和 shell 工具（文件读取仍受操作系统用户权限而非沙箱约束）。`workspace-write` 启用 `read`、`edit`、`write`、`grep`、`find`、`ls` 及平台 shell（POSIX 为 `bash`，Windows 为 `powershell`），并通过 `--no-extensions --extension <stateDir>/pi-runtime/guard.mjs` 仅加载单个运行时生成的扩展：一方面通过 `spawnHook` 从 shell 工具环境中移除凭据类变量（`JS_AGENT_RUNTIME_API_KEY`、`PI_CODING_AGENT_DIR`、`*KEY*`、`*TOKEN*`、`*SECRET*`、`*PASSWORD*`、`*CREDENTIAL*`、`*AUTH*`），另一方面限制 `write`/`edit` 工具路径必须位于工作区内（包含 `@` 前缀、`~` 展开、符号链接目标以及运行时状态／认证目录拦截）。**`bash`/`powershell` 执行的 shell 命令不受操作系统沙箱限制**，仍以当前操作系统用户权限访问文件系统和网络。`bypass` 允许不受限的 `write`/`edit` 与 shell 路径，但仍会清理 shell 工具环境中的凭据类变量。
+Pi **没有内置操作系统或文件系统沙箱**。`read-only` 通过 `--tools read,grep,find,ls` 移除所有写入、编辑和 shell 工具（文件读取仍受操作系统用户权限而非沙箱约束）。`workspace-write` 启用 `read`、`edit`、`write`、`grep`、`find`、`ls` 及平台 shell（POSIX 为 `bash`，Windows 为 `powershell`），并通过 `--no-extensions --extension <stateDir>/pi-runtime/guard.mjs` 仅加载单个运行时生成的扩展：一方面通过 `spawnHook` 从 shell 工具环境中移除凭据类变量（`JS_AGENT_RUNTIME_API_KEY`、`PI_CODING_AGENT_DIR`、`*KEY*`、`*TOKEN*`、`*SECRET*`、`*PASSWORD*`、`*CREDENTIAL*`、`*AUTH*`），另一方面通过 `createWriteToolDefinition`/`createEditToolDefinition` 的自定义 `operations` 直接校验 Pi 解析后的真实目标路径（拦截越界写入／编辑，覆盖 `1.10.0` 的 `@` 前缀路径、`1.11.0` 的字面 `@`／Unicode 空格路径、`edit` 候选拼写、`file://` URL、符号链接与悬空符号链接以及运行时状态／认证目录）。**`bash`/`powershell` 执行的 shell 命令不受操作系统沙箱限制**，仍以当前操作系统用户权限访问文件系统和网络。`bypass` 允许不受限的 `write`/`edit` 与 shell 路径，但仍会清理 shell 工具环境中的凭据类变量。
 
 成功完成要求：与请求工作区匹配的 `session` 头、最终助手消息 `stopReason: "stop"`、`agent_end`（`willRetry: false`）、`agent_settled`（`aborted: false`）、`agent_settled` 后无多余事件，且退出码为 0。由于 `pi --mode json` 在助手 `error`、`aborted`、`length` 或 `deferred` 终止原因下仍可能以退出码 0 退出，非 `stop` 终态都会判定为失败。用量累加已完成的轮次（`inputTokens = input + cacheRead + cacheWrite`，`outputTokens = output`，`cachedInputTokens = cacheRead`，`reasoningTokens = reasoning ?? null`）；若出现有输出却报零 token、工具内嵌套用量或压缩用量导致统计不完整，汇总用量保持 `null`。`cost` 保持 `null`（自定义模型输出合成零费用，目录定价估算不是真实账单）。`responseModel` 记录服务商返回的 `responseModel`，未提供时回退到助手消息的实际 `model`。
 

@@ -48,19 +48,25 @@ export function piAuthCheckArgs(request: RunRequest): string[] | null {
 /**
  * Generates an explicit Pi runtime extension loaded via `--no-extensions --extension <path>`.
  * It always scrubs credential-shaped variables from shell tools, and in `workspace-write`
- * confines `write` and `edit` tool paths to the requested workspace (blocking state/auth dirs).
- * Shell commands themselves are not OS-sandboxed by Pi.
+ * wraps `write` and `edit` via `createWriteToolDefinition` / `createEditToolDefinition`
+ * custom `operations` to confine Pi's resolved target paths to the requested workspace
+ * (blocking outside paths, symlinks/dangling symlinks, `file://` URLs, `edit` candidate
+ * spellings, and state/auth dirs). Shell commands themselves are not OS-sandboxed by Pi.
  */
 function buildRuntimeExtension(options: { workspace: string; stateDir: string; protectedDir?: string; confineFileWrites: boolean }): string {
   const config = JSON.stringify(options);
   return `import fs from "node:fs";
-import os from "node:os";
+import fsPromises from "node:fs/promises";
 import path from "node:path";
-import { createBashToolDefinition, createPowerShellToolDefinition } from "@earendil-works/pi-coding-agent";
+import {
+  createBashToolDefinition,
+  createEditToolDefinition,
+  createPowerShellToolDefinition,
+  createWriteToolDefinition,
+} from "@earendil-works/pi-coding-agent";
 
 const CONFIG = ${config};
 const SENSITIVE_ENV = /KEY|TOKEN|SECRET|PASSWORD|CREDENTIAL|AUTH|^PI_CODING_AGENT_DIR$|^PI_CODING_AGENT_SESSION_DIR$/i;
-const UNICODE_SPACES = /[\\u00A0\\u2000-\\u200A\\u202F\\u205F\\u3000]/g;
 
 function scrubEnv(ctx) {
   const env = { ...ctx.env };
@@ -70,7 +76,8 @@ function scrubEnv(ctx) {
   return { ...ctx, env };
 }
 
-function resolveReal(target) {
+function resolveReal(target, depth = 0) {
+  if (depth > 40) throw new Error("Too many symbolic links while resolving path");
   const resolved = path.resolve(target);
   const tail = [];
   let current = resolved;
@@ -79,6 +86,13 @@ function resolveReal(target) {
       const real = fs.realpathSync.native(current);
       return tail.length ? path.join(real, ...tail.reverse()) : real;
     } catch {
+      let stat = null;
+      try { stat = fs.lstatSync(current); } catch {}
+      if (stat && stat.isSymbolicLink()) {
+        const linkTarget = fs.readlinkSync(current);
+        const base = path.isAbsolute(linkTarget) ? linkTarget : path.resolve(resolveReal(path.dirname(current), depth + 1), linkTarget);
+        return resolveReal(tail.length ? path.join(base, ...tail.reverse()) : base, depth + 1);
+      }
       const parent = path.dirname(current);
       if (parent === current) return resolved;
       tail.push(path.basename(current));
@@ -92,14 +106,6 @@ function inside(parent, child) {
   return rel === "" || (!rel.startsWith(".." + path.sep) && rel !== ".." && !path.isAbsolute(rel));
 }
 
-function resolveToolPath(raw, cwd) {
-  let normalized = raw.replace(UNICODE_SPACES, " ");
-  if (normalized.startsWith("@")) normalized = normalized.slice(1);
-  if (normalized === "~") normalized = os.homedir();
-  else if (normalized.startsWith("~/") || normalized.startsWith("~\\\\")) normalized = path.join(os.homedir(), normalized.slice(2));
-  return resolveReal(path.isAbsolute(normalized) ? normalized : path.resolve(cwd, normalized));
-}
-
 export default function jsAgentRuntimePiGuard(pi) {
   pi.registerTool(createBashToolDefinition(CONFIG.workspace, { spawnHook: scrubEnv }));
   if (process.platform === "win32") {
@@ -109,19 +115,46 @@ export default function jsAgentRuntimePiGuard(pi) {
   const workspaceReal = resolveReal(CONFIG.workspace);
   const stateReal = resolveReal(CONFIG.stateDir);
   const protectedReal = CONFIG.protectedDir ? resolveReal(CONFIG.protectedDir) : null;
-  pi.on("tool_call", (event, ctx) => {
-    if (event.toolName !== "write" && event.toolName !== "edit") return;
-    const rawPath = event.input && typeof event.input.path === "string" ? event.input.path : null;
-    if (!rawPath) return { block: true, reason: "File mutation requires a string path inside the workspace" };
-    const resolved = resolveToolPath(rawPath, ctx?.cwd || CONFIG.workspace);
-    if (!inside(workspaceReal, resolved)) {
-      return { block: true, reason: "Write outside workspace is denied in workspace-write mode" };
+  function assertAllowedPath(targetPath) {
+    if (typeof targetPath !== "string" || !targetPath) {
+      throw new Error("File mutation requires a string path inside the workspace");
     }
+    const resolved = resolveReal(targetPath);
     if (inside(stateReal, resolved) || (protectedReal && inside(protectedReal, resolved))) {
-      return { block: true, reason: "Write into runtime state or authentication directory is denied" };
+      throw new Error("Write into runtime state or authentication directory is denied");
     }
-    return undefined;
-  });
+    if (!inside(workspaceReal, resolved)) {
+      throw new Error("Write outside workspace is denied in workspace-write mode");
+    }
+  }
+  pi.registerTool(createWriteToolDefinition(CONFIG.workspace, {
+    operations: {
+      mkdir: async dir => {
+        assertAllowedPath(dir);
+        await fsPromises.mkdir(dir, { recursive: true });
+      },
+      writeFile: async (filePath, content) => {
+        assertAllowedPath(filePath);
+        await fsPromises.writeFile(filePath, content, "utf-8");
+      },
+    },
+  }));
+  pi.registerTool(createEditToolDefinition(CONFIG.workspace, {
+    operations: {
+      access: async filePath => {
+        assertAllowedPath(filePath);
+        await fsPromises.access(filePath, fs.constants.R_OK | fs.constants.W_OK);
+      },
+      readFile: async filePath => {
+        assertAllowedPath(filePath);
+        return fsPromises.readFile(filePath);
+      },
+      writeFile: async (filePath, content) => {
+        assertAllowedPath(filePath);
+        await fsPromises.writeFile(filePath, content, "utf-8");
+      },
+    },
+  }));
 }
 `;
 }
@@ -240,7 +273,7 @@ function piPlan(request: RunRequest, stateDir: string): AdapterPlan {
 
 export const piAdapter: Adapter = {
   id: "pi",
-  version: "1",
+  version: "2",
   validate: target => { validateBackend(target); },
   plan: (request, context) => piPlan(request, context.stateDir),
   createParser: createPiParser,
