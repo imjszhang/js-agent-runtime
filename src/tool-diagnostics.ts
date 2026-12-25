@@ -13,7 +13,7 @@ const details = new Set([
 ]);
 const phases = new Set([
   "runtime_started", "initialized", "discovery", "started", "rpc", "queued", "admitted", "returned",
-  "not_executed", "notice_confirmed", "retrieved", "retrieval_confirmed", "late_completion", "unconfirmed", "completed", "replay", "rpc_blocked", "expired", "retry", "terminal", "cancelled", "timed_out", "failed", "parse_failure",
+  "not_executed", "notice_confirmed", "retrieved", "retrieval_confirmed", "late_completion", "late_notice", "blocked_read", "blocked_operation", "unconfirmed", "completed", "replay", "rpc_blocked", "expired", "retry", "terminal", "cancelled", "timed_out", "failed", "parse_failure",
 ]);
 
 export function validToolDetail(value: unknown): value is string {

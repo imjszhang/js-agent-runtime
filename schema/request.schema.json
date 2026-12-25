@@ -18,7 +18,7 @@
       "type": "object", "additionalProperties": false, "required": ["readTool"],
       "properties": {
         "readTool": {"type": "string", "pattern": "^[A-Za-z0-9_-]{1,64}$"},
-        "onPending": {"const": "request_read"}
+        "onPending": {"enum": ["request_read", "recover_notice"]}
       }
     },
     "mcpServers": {"type": "array", "maxItems": 16, "items": {"$ref": "#/$defs/mcpServer"}},

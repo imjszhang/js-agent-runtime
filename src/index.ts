@@ -12,6 +12,7 @@ export { strictToolCapabilities } from "./tool-policy.js";
 export { createToolSession } from "./tool-session.js";
 export { toolArgumentsHash, ToolSessionError } from "./tool-native.js";
 export type { ToolSessionOptions, ToolReceipt, ToolExpiryReceipt, ToolDeliveryReceipt, ToolRecoveryNotice } from "./tool-session.js";
+export type { RecoveredResult } from "./recovery-result.js";
 export type { ToolTrace } from "./tool-native.js";
 export { validToolDetail, validToolTrace } from "./tool-diagnostics.js";
 export { openToolEndpoint } from "./tool-endpoint.js";

@@ -1,4 +1,5 @@
 import type { ToolRejection } from "./tool-endpoint.js";
+import { recoveryText, type RecoveredResult } from "./recovery-result.js";
 import { performance } from "node:perf_hooks";
 import { sha256 } from "./snapshot.js";
 import { assertPlan } from "./plan.js";
@@ -37,9 +38,10 @@ type Read = Admission & { originalIdHash: string; outputHash: string };
 export type ToolDeliveryReceipt =
   | (Window & { phase: "waiting" })
   | (Window & { phase: "unconfirmed"; ms: number; traceN: number; reason: "deadline" | "closed" })
-  | (Read & { phase: "not_executed" | "notice_confirmed" })
-  | (Read & { phase: "retrieved" })
-  | (Read & { phase: "retrieval_confirmed"; recovered: boolean })
+  | (Read & { phase: "not_executed" | "notice_confirmed" | "late_notice"; recoveryHash?: string })
+  | (Read & { phase: "retrieved"; noticeIdHash?: string; originalOutputHash?: string })
+  | (Read & { phase: "retrieval_confirmed"; recovered: boolean;
+      noticeIdHash?: string; originalOutputHash?: string; noticeRecovered?: boolean })
   | (Admission & { phase: "late_completion"; outputHash: string });
 /** A transport reply with no application callback, never a substitute for a result. */
 export type ToolRecoveryNotice = {
@@ -49,7 +51,7 @@ type Call = {
   name: string; key: string; argsHash: string; reserved?: boolean;
   admission?: Admission; outputHash?: string; completed?: boolean; returnedMs?: number;
   reads?: Call; readIssued?: boolean; recovered?: boolean;
-  noticeFor?: Call; notified?: boolean;
+  noticeFor?: Call; notified?: boolean; recoveryHash?: string; covers?: Call;
 };
 type Event = Pick<RuntimeEvent, "type" | "data"> & Partial<Pick<RuntimeEvent, "runId">>;
 type Result = Pick<RunResult, "status" | "exitCode" | "sessionId"> & Partial<Pick<RunResult, "runId" | "planHash">>;
@@ -106,8 +108,9 @@ export function createToolSession(input: ExecutionPlan, options: ToolSessionOpti
   // A declined successor still owes its own native echo. It never becomes
   // pending application work, even if the original completes immediately.
   let notice: Call | undefined;
-  const requestRead = request.toolRecovery?.onPending === "request_read";
-  let reads = 0, recovered = 0, notices = 0;
+  const recoverNotice = request.toolRecovery?.onPending === "recover_notice";
+  const requestRead = recoverNotice || request.toolRecovery?.onPending === "request_read";
+  let reads = 0, recovered = 0, notices = 0, recoveredNotices = 0, lateNotices = 0;
   const end = start + request.timeoutMs;
   const key = () => pending?.key ?? (session ? sha256(session) : digest(null));
   function note(phase: string, id = key(), now = performance.now()) {
@@ -232,13 +235,25 @@ export function createToolSession(input: ExecutionPlan, options: ToolSessionOpti
     if (call.phase === "started") {
       if (known) { note("replay", id); return; }
       const announced: Call = { key: id, name: call.name, argsHash: call.argsHash };
+      const reading = call.name === readTool;
+      const covering = recoverNotice && reading && notice;
+      if (recoverNotice && (next || (notice && !covering) || pending?.reads ||
+          (reading && (snapshot?.call.readIssued || call.argsHash !== toolArgumentsHash({})))))
+        note(reading ? "blocked_read" : "blocked_operation", id);
       ensure(!pending || pending.outputHash, "admission_order");
-      ensure(!next && !notice, "overlap_limit");
-      if (call.name === readTool) {
+      ensure(!next && (!notice || covering), "overlap_limit");
+      if (reading) {
         // No business successor may be displaced. A read has its own native
         // identity, exact empty input and one chance to confirm the snapshot.
         ensure(snapshot && !snapshot.call.readIssued && (!pending || pending === snapshot.call) &&
           call.argsHash === toolArgumentsHash({}), "invalid_result_read");
+        if (covering) {
+          // Bind at announcement, even if the genuine notice arrives before
+          // the RPC body. Never let a later echo change the promised shape.
+          ensure(covering.noticeFor === snapshot.call && covering.admission && covering.recoveryHash &&
+            !covering.completed && !covering.recovered, "invalid_result_read");
+          announced.covers = covering;
+        }
         announced.reads = snapshot.call;
         snapshot.call.readIssued = true;
         pending = announced;
@@ -258,15 +273,17 @@ export function createToolSession(input: ExecutionPlan, options: ToolSessionOpti
       note("replay", id);
       return;
     }
-    if (known === notice && known.noticeFor) {
+    if (known.noticeFor) {
+      ensure(known === notice || known.recovered, "completion_order");
       ensure(known.admission && known.outputHash === call.outputHash, "return_mismatch");
-      delivery({ ...known.admission, phase: "notice_confirmed", originalIdHash: known.noticeFor.key,
-        outputHash: known.outputHash });
+      const phase = known.recovered ? "late_notice" : "notice_confirmed";
+      delivery({ ...known.admission, phase, originalIdHash: known.noticeFor.key,
+        outputHash: known.outputHash, ...(recoverNotice && { recoveryHash: known.recoveryHash }) });
       if (closed) return;
       known.completed = true;
-      notice = undefined;
-      notices++;
-      note("notice_confirmed", id);
+      if (known.recovered) lateNotices++;
+      else { notice = undefined; notices++; }
+      note(phase, id);
       return;
     }
     ensure((known === pending || pending?.reads === known || known.recovered) &&
@@ -280,15 +297,26 @@ export function createToolSession(input: ExecutionPlan, options: ToolSessionOpti
     }
     if (known.reads) {
       const original = known.reads;
-      ensure(original.outputHash === known.outputHash, "return_mismatch");
+      const covered = known.covers;
+      if (covered) {
+        ensure(covered.noticeFor === original && (notice === covered || covered.completed) &&
+          covered.recoveryHash === known.outputHash && !covered.recovered, "return_mismatch");
+      } else ensure(original.outputHash === known.outputHash, "return_mismatch");
       const receipt = { ...known.admission, phase: "retrieval_confirmed" as const, originalIdHash: original.key,
-        outputHash: known.outputHash, recovered: !original.completed };
+        outputHash: known.outputHash, recovered: !original.completed,
+        ...(covered && { noticeIdHash: covered.key, originalOutputHash: original.outputHash,
+          noticeRecovered: !covered.completed }) };
       confirm(id, () => delivery(receipt));
       if (closed) return;
       if (!original.completed) {
         original.recovered = true;
         names.push(original.name);
         recovered++;
+      }
+      if (covered && !covered.completed) {
+        covered.recovered = true;
+        notice = undefined;
+        recoveredNotices++;
       }
       reads++;
       known.completed = true;
@@ -357,7 +385,7 @@ export function createToolSession(input: ExecutionPlan, options: ToolSessionOpti
     }
   }
   async function invoke<T>(ticket: string | null, name: string, args: Record<string, unknown>, rpcId: string | number,
-                           handle: (session: string, signal: AbortSignal) => Promise<T> | T): Promise<T | ToolRecoveryNotice> {
+                           handle: (session: string, signal: AbortSignal) => Promise<T> | T): Promise<T | ToolRecoveryNotice | RecoveredResult<T>> {
     try {
       check();
       const call = next ?? pending;
@@ -387,7 +415,10 @@ export function createToolSession(input: ExecutionPlan, options: ToolSessionOpti
         call.noticeFor = pending;
         call.admission = admission;
         call.outputHash = outputHash;
-        delivery({ ...admission, phase: "not_executed", originalIdHash: pending.key, outputHash });
+        // Commit the expected joint response before exposing the notice.
+        if (recoverNotice) call.recoveryHash = sha256(recoveryText(snapshot.text, name));
+        delivery({ ...admission, phase: "not_executed", originalIdHash: pending.key, outputHash,
+          ...(recoverNotice && { recoveryHash: call.recoveryHash }) });
         check();
         note("not_executed", call.key);
         check();
@@ -405,11 +436,15 @@ export function createToolSession(input: ExecutionPlan, options: ToolSessionOpti
       if (call.reads) {
         ensure(snapshot && call.reads === snapshot.call && call.reads.outputHash &&
           call.argsHash === toolArgumentsHash({}) && deadline !== undefined, "invalid_result_read");
-        const { text } = snapshot;
-        delivery({ ...admission, phase: "retrieved", originalIdHash: call.reads.key, outputHash: call.reads.outputHash });
+        const covered = call.covers;
+        const text = covered ? recoveryText(snapshot.text, covered.name) : snapshot.text;
+        const outputHash = sha256(text);
+        ensure(outputHash === (covered ? covered.recoveryHash : call.reads.outputHash), "return_mismatch");
+        delivery({ ...admission, phase: "retrieved", originalIdHash: call.reads.key, outputHash,
+          ...(covered && { noticeIdHash: covered.key, originalOutputHash: call.reads.outputHash }) });
         check();
         call.admission = admission;
-        call.outputHash = call.reads.outputHash;
+        call.outputHash = outputHash;
         const now = performance.now();
         call.returnedMs = Math.floor(now - start);
         note("retrieved", call.key, now);
@@ -456,8 +491,9 @@ export function createToolSession(input: ExecutionPlan, options: ToolSessionOpti
         result.status === "timed_out" ? "agent_timeout" : "agent_failed");
       ensure(!fullIdentity || terminal, "unpaired");
       ensure(session && session === result.sessionId && !pending && !notice && names.length &&
-        names.length + reads + notices === calls.size, "unpaired");
-      return { sessionId: session, names: [...names], ...(readTool && { reads, recovered }), ...(requestRead && { notices }) };
+        names.length + reads + notices + recoveredNotices === calls.size, "unpaired");
+      return { sessionId: session, names: [...names], ...(readTool && { reads, recovered }), ...(requestRead && { notices }),
+        ...(recoverNotice && { recoveredNotices, lateNotices }) };
     } catch (e) { fail(e); throw fault ?? e; }
     finally { close(); }
   }

@@ -44,7 +44,7 @@ export type RunRequest = {
   toolRecovery?: {
     readTool: string;
     /** Return a non-execution notice instead of holding a successor RPC. */
-    onPending?: "request_read";
+    onPending?: "request_read" | "recover_notice";
   };
 };
 export type PlannedFile = { path: string; content: string; mode?: 0o600 | 0o700; encoding?: "utf8" | "latin1" };

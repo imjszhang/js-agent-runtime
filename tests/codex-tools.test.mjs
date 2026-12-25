@@ -76,7 +76,8 @@ test('long tool identifiers round trip through distinct bounded native names', (
 // gate as a real call. The native smoke also exercises stdio and HTTP.
 function harness(options = {}, recovery = false) {
   const catalog = recovery ? [...tools, { name: 'retrieve', inputSchema: { type: 'object' } }] : tools;
-  const request = recovery ? { ...strict, toolRecovery: { readTool: 'retrieve', ...(recovery === 'notice' && { onPending: 'request_read' }) },
+  const request = recovery ? { ...strict, toolRecovery: { readTool: 'retrieve', ...(recovery === 'notice' && { onPending: 'request_read' }),
+    ...(recovery === 'joint' && { onPending: 'recover_notice' }) },
     mcpServers: [{ ...server, enabledTools: catalog.map(t => t.name) }] } : strict;
   const execution = plan(request);
   const reports = [], writes = [], effects = [], receipts = [];
@@ -488,5 +489,58 @@ test('App Server preserves the original snapshot across a declined successor and
     assert.equal(summary.notices, 1);
     assert.deepEqual(h.effects, ['read']);
     assert.equal(log.at(-1).phase, 'retrieval_confirmed');
+  }
+});
+
+test('App Server allows exactly one joint read, including late confirmations after a fresh call', async () => {
+  for (const mode of ['missing', 'late', 'original_first', 'notice_during_announcement', 'ordinary', 'mismatch']) {
+    const log = [];
+    const h = harness({ onDelivery: r => log.push(r) }, 'joint');
+    await h.ready();
+    h.announce(); h.call();
+    await flush();
+    const original = JSON.stringify(output);
+    const skipped = { ...item, id: 'skipped' };
+    h.announce(skipped);
+    h.call({ ...invocation, callId: skipped.id }, 3);
+    await flush();
+    const notice = h.writes.at(-1).result.contentItems[0].text;
+    const noticeDone = () => h.done({ ...completed(notice), id: skipped.id });
+    assert.equal(JSON.parse(notice).status, 'not_executed');
+    if (mode === 'ordinary') {
+      h.announce({ ...item, id: 'blocked' });
+      assert.equal(h.session.error.detail, 'overlap_limit');
+      assert.deepEqual(h.effects, ['read']);
+      continue;
+    }
+    if (mode === 'original_first') h.done(completed(original));
+    const read = { ...item, id: 'read-back', tool: 'js_counter__retrieve', arguments: {} };
+    h.announce(read);
+    if (mode === 'notice_during_announcement') noticeDone();
+    h.call({ ...invocation, callId: read.id, tool: read.tool, arguments: {} }, 4);
+    await flush();
+    const text = h.writes.at(-1).result.contentItems[0].text;
+    if (mode === 'notice_during_announcement') assert.equal(text, original);
+    else assert.deepEqual(JSON.parse(text), { status: 'recovered_result', previous: output,
+      skipped: { tool: 'read', status: 'not_executed', reason: 'previous_result_unconfirmed' } });
+    h.done({ ...completed(mode === 'mismatch' ? original : text), id: read.id, tool: read.tool, arguments: {} });
+    if (mode === 'mismatch') {
+      assert.equal(h.session.error.detail, 'return_mismatch');
+      assert.deepEqual(h.effects, ['read']);
+      continue;
+    }
+    const fresh = { ...item, id: 'fresh' };
+    h.announce(fresh);
+    h.call({ ...invocation, callId: fresh.id }, 5);
+    await flush();
+    if (mode === 'late') { noticeDone(); h.done(completed(original)); }
+    h.done({ ...completed(original), id: fresh.id });
+    h.terminal();
+    const summary = h.finish();
+    assert.equal(summary.recovered, Number(mode !== 'original_first'));
+    assert.equal(summary.recoveredNotices, Number(mode !== 'notice_during_announcement'));
+    assert.equal(summary.lateNotices, Number(mode === 'late'));
+    assert.deepEqual(h.effects, ['read','read']);
+    assert.deepEqual(summary.names, h.effects);
   }
 });

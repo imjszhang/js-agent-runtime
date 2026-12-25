@@ -26,7 +26,7 @@ export function validateRequest(value: unknown): RunRequest {
     keys(policy, ["readTool", "onPending"], "toolRecovery");
     result.toolRecovery = { readTool: toolNames([policy.readTool])[0]! };
     if (policy.onPending !== undefined) {
-      if (policy.onPending !== "request_read") throw new Error("Invalid toolRecovery.onPending");
+      if (policy.onPending !== "request_read" && policy.onPending !== "recover_notice") throw new Error("Invalid toolRecovery.onPending");
       result.toolRecovery.onPending = policy.onPending;
     }
   }

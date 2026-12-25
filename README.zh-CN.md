@@ -248,6 +248,20 @@ const result = await runToolSession(
 
 请独立保存 `not_executed` 和 `notice_confirmed` 两条交付回执。它们绑定未执行的请求、提示原文的摘要和上一份结果的身份，仅计入 `notices`，无业务准入和原生关联。原始完成或单独核实的取回才能确认原结果，继续前还要核实提示自身的原生完成。提示和迟到的完成均不延长原期限。恢复证据冲突、重复尝试或缺失都停止会话。
 
+#### 同时取回业务结果和未执行提示
+
+能识别 `RecoveredResult<T>` 的宿主可启用 `toolRecovery: { readTool: read.name, onPending: "recover_notice" }`。普通调用和提示已确认后的取回保持原样。若专用取回开始时提示仍缺确认，同一次取回会同时说明上次业务结果与后继未执行的事实。例如，查到库存后更新请求被拒绝，模型会收到
+
+```json
+{"status":"recovered_result","skipped":{"tool":"update","status":"not_executed","reason":"previous_result_unconfirmed"},"previous":{"count":42}}
+```
+
+请让模型按 `previous` 重新判断，`skipped` 所指的操作从未执行。禁止自动重放、再次取回。控制回复由会话按调用身份判定，形似控制回复的业务数据不能授权。
+
+提示回执用 `recoveryHash` 预先记录联合回复摘要。联合取回的 `retrieved` 和 `retrieval_confirmed` 额外绑定提示身份 `noticeIdHash` 和原结果摘要 `originalOutputHash`。只有逐字匹配的原生完成才能补足交付证据。`recovered` 与 `noticeRecovered` 分别计数，期间直接收到的确认不重复统计。保留原始缺口，迟到提示单独核实为 `late_notice`，冲突则停止。汇总分列 `notices`、`recoveredNotices` 和 `lateNotices`。
+
+提示未确认时禁止新业务操作。只允许同会话、原期限内一次独立编号的空参数取回，不调用业务函数。取回缺确认、会话退出、并发请求或撤权仍停止。`blocked_read` 和 `blocked_operation` 只用于诊断被拦截的请求类别，不含参数，也不证明交付。
+
 严格端点区分客户端取消（`rpc_cancelled`）、桥关闭和超时、连接丢失（`rpc_disconnected`）、并发（`rpc_concurrent`）、重复编号、已认证的无效请求和处理失败。内置 stdio 桥仅向支持该机制的本机端点发送规定的原因值。单凭断连无法推断触发原因或业务执行结果。
 
 #### 适配器支持范围

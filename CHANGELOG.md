@@ -5,6 +5,7 @@ during 0.x development, breaking changes increment the minor version.
 
 ## [Unreleased]
 
+- Add opt-in `recover_notice` for one independently verified, same-session read of a result and a declined request when both native echoes are missing. Record late notice echoes separately and keep the original deadline.
 - Add opt-in `toolRecovery.onPending: "request_read"` for strict sessions. A blocked successor can receive a verified non-execution notice so the agent can request the original result without repeating a callback.
 - Distinguish explicit local MCP cancellation, bridge closure, disconnection, concurrency and invalid requests in bounded diagnostics.
 - Support Cursor CLI `2026.12.23-045d656` additively with Cursor adapter version 8 (recreate older plans), retaining all prior reviewed builds (`2026.07.23-e383d2b`, `2026.10.22-27dcf5f`, `2026.12.04-3564be9`, `2026.12.14-b001b4d`, `2026.12.15-99da7c2`) and v6 explicit MCP support, plus regression tests for all allowlisted builds, `status --format json` error responses, POSIX login-shell (`-ilc`) rc suppression, and newly introduced `CURSOR_*` / `GROK_BUILD_*` credential/helper variable protection. The optional `nativeStallTimeoutMs` preload remains pinned to `2026.07.23-e383d2b` and fails closed on newer bundles.
