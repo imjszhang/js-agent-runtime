@@ -20,7 +20,7 @@ export const directMcp: McpTransport = (url, { method, headers, signal, body }) 
       return;
     }
     const headers = new Headers();
-    for (const name of ["content-type", "mcp-session-id"]) {
+    for (const name of ["content-type", "mcp-session-id", "x-js-agent-cancel"]) {
       const value = response.headers[name];
       if (typeof value === "string") headers.set(name, value);
     }
@@ -36,6 +36,8 @@ export const directMcp: McpTransport = (url, { method, headers, signal, body }) 
 
 /** The child sees only its own protocol. The host owns the HTTP bearer. */
 export type ToolPort = StdioChannel & {
+  /** Only the owning session classifies a declined successor, never its text. */
+  isNotice?(nativeId: string): boolean;
   report(data: unknown): void;
   catalog(): Promise<ToolDefinition[]>;
   call(id: string, name: string, args: Record<string, unknown>): Promise<string>;
@@ -46,7 +48,7 @@ export function interactive(parser: OutputParser): parser is InteractiveParser {
 }
 
 export function toolPort(channel: StdioChannel, server: McpServer, token: string, report: ToolPort["report"],
-                         delivered: () => Promise<void>): ToolPort {
+                         delivered: () => Promise<void>, isNotice?: ToolPort["isNotice"]): ToolPort {
   if (!["127.0.0.1", "[::1]"].includes(new URL(server.url).hostname)) throw new Error("Expected a local MCP endpoint");
   const client = new McpHttpBridge({ url: server.url, enabledTools: server.enabledTools }, token, directMcp);
   const { signal } = channel;
@@ -59,7 +61,7 @@ export function toolPort(channel: StdioChannel, server: McpServer, token: string
     return response.result;
   }
   return {
-    ...channel, report,
+    ...channel, report, isNotice,
     async catalog() {
       await request("initialize", "initialize", { protocolVersion: "2025-06-18" });
       await client.handle({ jsonrpc: "2.0", method: "notifications/initialized" });

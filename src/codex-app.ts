@@ -1,10 +1,12 @@
+import { recoveryText } from "./recovery-result.js";
 import { sha256 } from "./snapshot.js";
-import { CODEX_PROVIDER, CODEX_STRICT_VERSION, checkIsolation, checkThread, codexToolName, toolName } from "./codex-tools.js";
+import { CODEX_PROVIDER, CODEX_STRICT_VERSION, checkIsolation, checkThread, codexCallId, codexToolName, toolName } from "./codex-tools.js";
 import { ensure, nonempty, row, toolArgumentsHash, ToolSessionError, type Row } from "./tool-events.js";
 import type { InteractiveParser, ToolPort } from "./tool-stdio.js";
 import type { ParsedOutput, RunRequest } from "./types.js";
 
-type Call = { tool: string; argsHash: string; requested: boolean; outputHash?: string; completed?: boolean; reads?: Call; readIssued?: boolean };
+type Call = { tool: string; argsHash: string; requested: boolean; outputHash?: string; completed?: boolean; reads?: Call; readIssued?: boolean;
+  noticeFor?: Call; covers?: Call };
 const passive = new Set(["warning", "configWarning", "account/rateLimits/updated",
   "item/agentMessage/delta", "item/reasoning/summaryTextDelta", "item/reasoning/textDelta",
   "item/reasoning/summaryPartAdded", "thread/name/updated", "model/verification", "turn/moderationMetadata",
@@ -125,14 +127,21 @@ export function createCodexApp(request: RunRequest): InteractiveParser {
       ensure(value.status === "inProgress" && value.success === null && value.contentItems === null, "completion_order");
       if (!call) {
         const outstanding = [...active];
-        ensure((active.size <= 1 || (active.size === 2 && outstanding[1]?.reads === outstanding[0])) &&
-          outstanding.every(c => c.outputHash), "admission_order");
+        const debt = outstanding.find(c => c.noticeFor);
+        if (debt && request.toolRecovery?.onPending === "recover_notice") {
+          // The only additional dynamic call may read the last result. This
+          // never permits concurrent HTTP calls or another business request.
+          ensure(name === request.toolRecovery.readTool && latest && debt.noticeFor === latest &&
+            outstanding.every(c => c === latest || c === debt), "overlap_limit");
+        } else ensure(active.size <= 1 || (active.size === 2 && outstanding[1]?.reads === outstanding[0]),
+          "admission_order");
+        ensure(outstanding.every(c => c.outputHash), "admission_order");
         const entry: Call = { tool, argsHash, requested: false };
         if (name === request.toolRecovery?.readTool) {
           ensure(latest?.outputHash && !latest.readIssued && !Object.keys(args).length, "invalid_result_read");
           latest.readIssued = true;
           entry.reads = latest;
-        } else latest = entry;
+        }
         active.add(entry);
         calls.set(id, entry);
       }
@@ -147,7 +156,10 @@ export function createCodexApp(request: RunRequest): InteractiveParser {
     if (call.reads) {
       // A read has its own native completion. The original stays in calls
       // for exact checks on any later duplicate or conflicting notification.
-      ensure(call.reads.outputHash === outputHash, "return_mismatch");
+      // The body was independently checked against the original at call
+      // time. Retain both entries in calls to check any later real echoes.
+      if (call.covers) active.delete(call.covers);
+      else ensure(call.reads.outputHash === outputHash, "return_mismatch");
       active.delete(call.reads);
     }
     call.completed = true;
@@ -165,12 +177,23 @@ export function createCodexApp(request: RunRequest): InteractiveParser {
     const name = toolName(request, tool);
     rpcIds.add(id);
     call.requested = true;
+    if (call.reads && request.toolRecovery?.onPending === "recover_notice")
+      call.covers = [...active].find(c => c.noticeFor === call.reads);
     // Both native messages agree before the first HTTP byte is sent.
     port.report({ type: "item/tool/call", threadId, turnId, callId, tool, argsHash: call.argsHash });
     void port.call("rpc-" + id, name, args).then(text => {
       if (result.failed || port.signal.aborted) return;
       call.outputHash = sha256(text);
-      if (call.reads) ensure(call.outputHash === call.reads.outputHash, "return_mismatch");
+      if (call.reads) {
+        if (call.covers) {
+          const previous = JSON.stringify(JSON.parse(text).previous);
+          ensure(typeof previous === "string" && sha256(previous) === call.reads.outputHash &&
+            text === recoveryText(previous, toolName(request, call.covers.tool)), "return_mismatch");
+        } else ensure(call.outputHash === call.reads.outputHash, "return_mismatch");
+      } else if (port.isNotice?.(codexCallId(turnId, callId))) {
+        ensure(latest && latest.outputHash, "admission_order");
+        call.noticeFor = latest;
+      } else latest = call;
       port.send({ id, result: { success: true, contentItems: [{ type: "inputText", text }] } });
     }).catch(fail);
   }
