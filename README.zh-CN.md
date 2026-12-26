@@ -274,7 +274,7 @@ const result = await runToolSession(
 | Claude Code | 支持 | 订阅登录，仅离线样本验证。默认登录隔离要求 macOS，Linux 需单独指定 `claudeConfigDir`，Windows 无此 MCP 路径。 |
 | Codex | 支持 | ChatGPT 原生登录、固定模型。严格 v1 限定 CLI `0.179.0-alpha.5.1` 的隔离 App Server 协议。macOS 上使用原生 CLI 离线验证，登录和模型服务由测试模拟。 |
 | DeepSeek Harness | 支持 | 未开放。无头 API 密钥路径缺少原生登录证明，默认内置工具和事件截断也不满足严格契约。 |
-| Antigravity CLI | 支持 | POSIX 下使用 Google 登录及 ACP，未提供严格 v1 合约。 |
+| Antigravity CLI | 支持 | 严格 v1 限 POSIX、Google 登录、agy 1.6.4 与 gemini-helium-medium。 |
 | OpenCode V2、Pi | 未支持 | 当前 Runtime 没有显式 MCP 路径。 |
 
 扩展须声明 `adapter.mcp`，宿主还需显式授予 `registerAdapter(adapter, { trustedMcp: true })`。严格模式另需 `mcp.strict` 的契约版本 1、原生登录方式、经核准的命令和解码器。放行前必须核实工作区、模型、会话、工具来源、参数及精确返回，排除内置工具并验证冲突样本。包内 JSON Schema 描述内置适配器，扩展注册属于进程内可信代码操作。
@@ -393,13 +393,15 @@ Windows 垫片源码位于 `src/cursor-shell-win.cs`；在 Windows 上使用 `np
 
 ### Antigravity CLI
 
-使用 `adapter: 'antigravity'`、已安装的 `agy`，以及 `{auth: 'agy-login', model, reasoningEffort?}` 或 `{auth: 'gemini-api-key', model, apiKeyEnv?, baseURL?, reasoningEffort?}`。参见 [API 示例](examples/antigravity-api.json)和 [Google 登录示例](examples/antigravity-login.json)。这是专用后端。`gemini-api-key` 不是 Responses、Messages 或 Chat Completions：本次 settings 把 `modelProvider` 设为 `gemini`，Key 只在执行开始时注入为 `GEMINI_API_KEY`。设置 `baseURL` 时，它会成为 `GOOGLE_GEMINI_BASE_URL`。`agy-login` 复用交互式 `agy` 已经缓存的 Google 登录。CLI 没有不接触凭据的登录状态命令，因此 `probe({checkLogin:true})` 会跳过这项检查；缺少登录会在 `run()` 期间失败。
+使用 `adapter: 'antigravity'`、已安装的 `agy`，以及 `{auth: 'agy-login', model, reasoningEffort?}` 或 `{auth: 'gemini-api-key', model, apiKeyEnv?, baseURL?, reasoningEffort?}`。参见 [API 示例](examples/antigravity-api.json)和 [Google 登录示例](examples/antigravity-login.json)。这是专用后端。`gemini-api-key` 不是 Responses、Messages 或 Chat Completions：本次 settings 把 `modelProvider` 设为 `gemini`，Key 只在执行开始时注入为 `GEMINI_API_KEY`。设置 `baseURL` 时，它会成为 `GOOGLE_GEMINI_BASE_URL`。`agy-login` 复用交互式 `agy` 已经缓存的 Google 登录。严格 ACP 会话在隔离目录用 `agy login --status` 核验登录。其他模式跳过登录探测。
 
 #### 通过 ACP 显式挂载工具
 
+严格 v1 仅允许 POSIX 上的只读 Google 登录、CLI 1.6.4、模型 `gemini-helium-medium` 和单个回环 HTTP 服务，不能附加 stdio。原生会话须核实模型系列、思考档和工作目录。逐条校验原始参数、原文和展示文本，结果取回须另有独立原生确认。大回包可能转为文件链接，此时拒绝确认，禁止读文件，建议业务端分页。
+
 ACP 新工具声明未通过身份或目录检查时，运行时先撤销会话，再发出一条代码为 `acp_tool_rejected` 的 `diagnostic` 事件。`titleValid` 表示标题格式是否匹配。`catalog` 分为标题格式不符而未核验（`unchecked`）、工具已获授权但所属服务尚未向客户端列出（`unlisted`）、授权目录外（`outside`）和已列出且匹配（`match`）。`duplicateId` 和 `priorStage` 记录编号是否重复及此前阶段，新编号的阶段为空。`outstanding` 统计此前尚未收到完成状态的声明，包括等待许可的声明。诊断不含原始编号与工具输入，不能据此授权、重试或推算用量。
 
-适配器 v2 在 `mcpServers` 或 `stdioMcpServers` 非空时运行 `agy acp`。请重新生成 v1 计划。此路径需要 POSIX、可信的 CLI、`agy-login` 和该账号可用的完整模型 ID。暂存工作区根目录不能有 `.agents`、`.agent` 或 `.gemini`。若传入 `reasoningEffort`，它必须与模型后缀一致。ACP 路径不支持 API Key、`bypass`、项目上下文或 `strictTools`。两种沙箱权限都在会话设置中禁用原生命令、文件和网页访问，调用方应按任务要求单独授权 MCP 工具。
+适配器 v2 在 `mcpServers` 或 `stdioMcpServers` 非空时运行 `agy acp`。请重新生成 v1 计划。此路径需要 POSIX、可信的 CLI、`agy-login` 和该账号可用的完整模型 ID。暂存工作区根目录不能有 `.agents`、`.agent` 或 `.gemini`。若传入 `reasoningEffort`，它必须与模型后缀一致。ACP 路径不支持 API Key、`bypass`、项目上下文。两种沙箱权限都在会话设置中禁用原生命令、文件和网页访问，调用方应按任务要求单独授权 MCP 工具。
 
 HTTP 服务沿用[现有请求格式](#显式-mcp-服务)。本地 stdio 服务可参考[请求示例](examples/antigravity-mcp.json)。宿主只在 `run()` 时将名称绑定到可信程序。
 

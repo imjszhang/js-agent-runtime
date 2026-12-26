@@ -104,6 +104,8 @@ export async function run(input: ExecutionPlan, options: RunOptions = {}): Promi
           const command = metadataProcess(execution, metadataDir, kind);
           const metadataEnv = { ...baseEnvironment(), ...env, ...command.env };
           await prepareStateDirectories(metadataEnv, execution.stateDir);
+          if (kind === "login" && request.strictTools && backend.auth === "agy-login")
+            await prepareAcpHome(metadataEnv.HOME!, workspace);
           const response = await runProcess({ ...command, env: metadataEnv }, {
             signal: controller.signal, timeoutMs: remaining, maxOutputBytes: 32_768,
             terminationGraceMs: request.terminationGraceMs ?? 500,
@@ -119,7 +121,8 @@ export async function run(input: ExecutionPlan, options: RunOptions = {}): Promi
           try { await access("/usr/bin/sandbox-exec", constants.X_OK); await access("/bin/bash", constants.X_OK); }
           catch { throw new Error("Default Claude subscription isolation requires executable sandbox-exec and /bin/bash"); }
         }
-        if (["chatgpt", "claude-subscription", "cursor-login"].includes(backend.auth) || (backend.auth === "pi-config" && backend.model !== "configured")) {
+        if ((request.strictTools && backend.auth === "agy-login") ||
+            ["chatgpt", "claude-subscription", "cursor-login"].includes(backend.auth) || (backend.auth === "pi-config" && backend.model !== "configured")) {
           const verdict = loginVerdict(execution, await invokeMetadata("login"));
           if (!verdict.passed) throw new Error(verdict.message);
         }
@@ -189,7 +192,7 @@ export async function run(input: ExecutionPlan, options: RunOptions = {}): Promi
             }
           },
         }, acp ? channel => acp!.start(channel, { bindings, tokens: acpTokens,
-          stateDir: execution.stateDir, report: data => emit("tool", data), delivered })
+          stateDir: execution.stateDir, report: data => emit(request.strictTools ? "raw" : "tool", data), delivered })
           : driver ? channel => driver.connect(toolPort(channel, request.mcpServers![0]!, token!,
             data => emit("raw", data), delivered, isNotice), execution.runtimeVersion) : undefined);
         let parsed = parser.finish();

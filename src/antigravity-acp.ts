@@ -7,11 +7,13 @@ import { AcpMcp } from "./acp-mcp.js";
 import { McpHttpBridge } from "./mcp-stdio.js";
 import { LocalMcpClient, type bindStdio } from "./mcp-local.js";
 import { directMcp } from "./tool-stdio.js";
-import { nonempty, row, type Row } from "./tool-events.js";
+import { agyInput, agyOutput, checkAgyModel, helium } from "./antigravity-tools.js";
+import { ANTIGRAVITY_STRICT_VERSION } from "./metadata.js";
+import { nonempty, row, toolArgumentsHash, type Row } from "./tool-events.js";
 import type { StdioChannel } from "./process.js";
 import type { OutputParser, ParsedOutput, RunRequest } from "./types.js";
 
-type Call = { tool: string; stage: "new" | "granted" | "active" | "returned" | "completed" };
+type Call = { tool: string; argsHash?: string; stage: "new" | "granted" | "active" | "returned" | "completed" };
 type Context = {
   bindings: ReturnType<typeof bindStdio>; tokens: string[]; stateDir: string;
   report(data: Row): void; delivered(): Promise<void>;
@@ -58,6 +60,9 @@ export class AntigravityAcp implements OutputParser {
   private socketDir?: string;
   private cleanup?: Promise<void>;
   private canClose = false;
+  private selected = false;
+  private verified = false;
+  private checking?: { id: unknown; params: Row };
 
   constructor(private readonly request: RunRequest) {}
 
@@ -91,7 +96,7 @@ export class AntigravityAcp implements OutputParser {
     // private directory, removed even when a session fails before startup.
     this.socketDir = mkdtempSync("/tmp/js-acp-");
     const add = (name: string, tools: string[] | undefined, client: McpHttpBridge | LocalMcpClient) => {
-      this.bridges.push(new AcpMcp(name, client, tools, tool => this.admit(name, tool),
+      this.bridges.push(new AcpMcp(name, client, tools, (tool, args) => this.admit(name, tool, args),
         () => this.fail("MCP transport or authorization failed"), this.request.maxOutputBytes ?? 16_777_216));
     };
     for (const [i, server] of (this.request.mcpServers ?? []).entries()) {
@@ -110,20 +115,22 @@ export class AntigravityAcp implements OutputParser {
     this.ask("session/new", { cwd: this.request.workspace, mcpServers: servers });
   }
 
-  private async admit(server: string, tool: string) {
+  private async admit(server: string, tool: string, args: Row) {
     const entry = [...this.calls].find(([, call]) => call.tool === tool && call.stage === "granted");
     requireFrame(this.stage === "session/prompt" && entry && !this.cleanup, "Unapproved tool call");
     const [toolCallId, call] = entry;
+    if (this.request.strictTools) requireFrame(this.verified && call.argsHash === toolArgumentsHash(args),
+      "MCP arguments do not match native request");
     call.stage = "active";
     const report = (status: string) => this.context.report({ server, toolName: tool, toolCallId, status });
-    report("started");
+    if (!this.request.strictTools) report("started");
     await this.context.delivered();
     this.channel.signal.throwIfAborted();
     requireFrame(!this.cleanup, "Revoked tool call");
     return (ok: boolean) => {
       if (this.cleanup) return;
       call.stage = "returned";
-      report(ok ? "completed" : "failed");
+      if (!this.request.strictTools) report(ok ? "completed" : "failed");
       if (!ok) this.fail("MCP tool returned an error");
     };
   }
@@ -142,13 +149,49 @@ export class AntigravityAcp implements OutputParser {
       this.channel.send({ jsonrpc: "2.0", id, result: { outcome: { outcome: "cancelled" } } });
       return this.fail("Unrecognized tool permission");
     }
+    if (this.request.strictTools) {
+      requireFrame(this.selected && !this.checking && toolCall.status === "pending" &&
+        agyInput(toolCall, this.bridges[0]!.name, call.tool) === call.argsHash, "Permission identity mismatch");
+      if (!this.verified) {
+        // session/new omits cwd, and a session is first listed after prompting.
+        // Hold the first permission until agy itself attests the current root.
+        this.checking = { id, params };
+        this.channel.send({ jsonrpc: "2.0", id: "check-cwd", method: "session/list", params: { cwd: this.request.workspace } });
+        return;
+      }
+      this.project("started", toolCall.toolCallId as string, call);
+    }
     call.stage = "granted";
     this.channel.send({ jsonrpc: "2.0", id, result: { outcome: { outcome: "selected", optionId } } });
+  }
+
+  private project(phase: "started" | "completed", id: string, call: Call, outputHash?: string) {
+    this.context.report({ phase, session: this.result.sessionId, id, name: call.tool, server: this.bridges[0]!.name,
+      argsHash: call.argsHash, ...(outputHash && { outputHash }) });
+  }
+
+  private verifiedRoot(result: unknown) {
+    const pending = this.checking;
+    requireFrame(pending && row(result) && Array.isArray(result.sessions) && result.sessions.length === 1 &&
+      result.sessions[0]?.sessionId === this.result.sessionId && result.sessions[0].cwd === this.request.workspace &&
+      !result.nextCursor, "Unverified ACP workspace");
+    this.checking = undefined;
+    this.verified = true;
+    this.result.responseModel = helium;
+    this.context.report({ phase: "init", session: this.result.sessionId, model: helium, cwd: this.request.workspace });
+    this.permissions.delete(pending.id as string | number);
+    this.permission(pending.id, pending.params);
   }
 
   private update(update: unknown): ReturnType<OutputParser["push"]> {
     requireFrame(row(update) && nonempty(update.sessionUpdate), "Malformed update");
     const kind = update.sessionUpdate;
+    if (this.request.strictTools && kind === "config_option_update") {
+      checkAgyModel(update.configOptions);
+      this.selected = true;
+    }
+    if (this.request.strictTools && kind === "current_mode_update")
+      requireFrame(update.currentModeId === "default", "Unexpected permission mode");
     if (this.stage === "session/prompt" && kind === "usage_update") this.usage.observe(update);
     if (kind === "agent_message_chunk") {
       requireFrame(this.stage === "session/prompt" && row(update.content) && update.content.type === "text" &&
@@ -176,13 +219,25 @@ export class AntigravityAcp implements OutputParser {
             duplicateId: !!prior, priorStage: prior?.stage ?? null, outstanding,
           } }];
         }
-        this.calls.set(id, { tool, stage: "new" });
+        if (this.request.strictTools) {
+          requireFrame(this.selected && ![...this.calls.values()].some(c =>
+            c.stage === "new" || c.stage === "granted" || c.stage === "active"), "Overlapping ACP tool declarations");
+        }
+        this.calls.set(id, { tool, stage: "new", ...(this.request.strictTools &&
+          { argsHash: agyInput(update, this.bridges[0]!.name, tool) }) });
       }
       const call = this.calls.get(id);
       requireFrame(call && (update.title == null || update.title === "MCP Tool " + call.tool), "Tool identity changed");
+      if (this.request.strictTools) {
+        requireFrame(call.stage !== "completed" && agyInput(update, this.bridges[0]!.name, call.tool) === call.argsHash &&
+          ((update.status === "completed" && kind === "tool_call_update") ||
+            ((update.status === "pending" || update.status === "in_progress") &&
+              update.rawOutput == null && update.content == null)), "Invalid ACP tool update");
+      }
       if (update.status === "failed") this.fail("Native tool call failed");
       if (update.status === "completed") {
         requireFrame(call.stage === "returned", "Unverified tool completion");
+        if (this.request.strictTools) this.project("completed", id, call, agyOutput(update));
         call.stage = "completed";
       }
     }
@@ -190,7 +245,7 @@ export class AntigravityAcp implements OutputParser {
   }
 
   private prompt() {
-    this.result.responseModel = this.request.target.backend.model;
+    if (!this.request.strictTools) this.result.responseModel = this.request.target.backend.model;
     this.ask("session/prompt", { sessionId: this.result.sessionId, prompt: [{ type: "text", text: this.request.prompt }] });
   }
   private response(result: unknown) {
@@ -201,6 +256,9 @@ export class AntigravityAcp implements OutputParser {
         requireFrame(result.protocolVersion === 1 && row(result.agentCapabilities), "Unsupported protocol");
         const caps = result.agentCapabilities.sessionCapabilities;
         this.canClose = row(caps) && row(caps.close);
+        if (this.request.strictTools) requireFrame(this.canClose && row(caps) && row(caps.list) &&
+          row(result.agentInfo) && result.agentInfo.name === "Antigravity ACP Server" &&
+          result.agentInfo.version === ANTIGRAVITY_STRICT_VERSION, "Unreviewed ACP server");
         this.stage = "opening";
         void this.open().catch(() => this.fail("MCP startup or tool discovery failed"));
         break;
@@ -211,7 +269,10 @@ export class AntigravityAcp implements OutputParser {
         this.result.sessionId = result.sessionId;
         requireFrame(row(models) && Array.isArray(models.availableModels) &&
           models.availableModels.some(m => m?.modelId === model), "Requested model unavailable");
-        if (models.currentModelId === model) this.prompt();
+        if (models.currentModelId === model) {
+          if (this.request.strictTools) { checkAgyModel(result.configOptions); this.selected = true; }
+          this.prompt();
+        }
         else this.ask("session/set_model", { sessionId: result.sessionId, modelId: model });
         break;
       }
@@ -221,8 +282,15 @@ export class AntigravityAcp implements OutputParser {
         break;
       case "session/prompt":
         requireFrame(result.stopReason === "end_turn", "Turn did not complete");
-        requireFrame(this.bridges.every(b => b.listed) && [...this.calls.values()].every(c => c.stage === "completed"),
+        // A missing echo can only settle through independent recovery. The
+        // session checks that no result or notice remains outstanding at terminal.
+        requireFrame(this.bridges.every(b => b.listed) && [...this.calls.values()].every(c => c.stage === "completed" ||
+          (this.request.strictTools && this.request.toolRecovery && c.stage === "returned")),
           "MCP activation or completion missing");
+        if (this.request.strictTools) {
+          requireFrame(this.verified && !this.checking, "Unverified ACP session");
+          this.context.report({ phase: "terminal", session: this.result.sessionId });
+        }
         this.result.usage = this.usage.finish(result.usage);
         this.revoke();
         if (this.canClose) { this.ask("session/close", { sessionId: this.result.sessionId }); break; }
@@ -242,6 +310,10 @@ export class AntigravityAcp implements OutputParser {
     try {
       requireFrame(this.stage !== "done" && row(value) && value.jsonrpc === "2.0", "Unexpected frame");
       if (value.method === undefined) {
+        if (value.id === "check-cwd" && this.checking && !("params" in value) && !("error" in value)) {
+          this.verifiedRoot(value.result);
+          return [];
+        }
         requireFrame(value.id === this.id && !("params" in value), "Mismatched response");
         if ("error" in value) this.fail("RPC failed during " + this.stage);
         else this.response(value.result);

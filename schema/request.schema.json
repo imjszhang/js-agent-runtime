@@ -160,7 +160,18 @@
       ]
     },
     "then": {
-      "not": {"required": ["strictTools"]},
+      "if": {"required": ["strictTools"]},
+      "then": {
+        "required": ["mcpServers"],
+        "properties": {
+          "mcpServers": {"minItems": 1, "maxItems": 1, "items": {"required": ["enabledTools"]}},
+          "stdioMcpServers": {"maxItems": 0},
+          "target": {"properties": {
+            "backend": {"properties": {"model": {"const": "gemini-helium-medium"}, "reasoningEffort": {"const": "medium"}}},
+            "harness": {"properties": {"permission": {"const": "read-only"}}}
+          }}
+        }
+      },
       "properties": {"target": {"properties": {
         "backend": {"$ref": "#/$defs/antigravityLogin"},
         "harness": {"properties": {"permission": {"enum": ["read-only", "workspace-write"]}}}

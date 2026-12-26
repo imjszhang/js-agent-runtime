@@ -8,6 +8,7 @@ import type { ExecutionPlan, ProcessPlan } from "./types.js";
 import type { ProcessResult } from "./process.js";
 
 export const builtInIds = new Set(["codex", "claude-code", "deepseek-harness", "opencode", "cursor-agent", "antigravity", "pi"]);
+export const ANTIGRAVITY_STRICT_VERSION = "1.6.4";
 
 /** Metadata never receives a provider credential or a tool-shell preload. */
 export function metadataProcess(execution: ExecutionPlan, stateDir: string, kind: "version" | "login", args?: string[]): ProcessPlan {
@@ -27,6 +28,7 @@ export function metadataProcess(execution: ExecutionPlan, stateDir: string, kind
   if (execution.credential) delete env[execution.credential.envVar];
   if (kind === "version") {
     env.HOME = stateDir; env.USERPROFILE = stateDir;
+    if (execution.adapter.id === "antigravity" && request.strictTools) env.TMPDIR = stateDir + path.sep;
     if (execution.adapter.id === "codex") env.CODEX_HOME = path.join(stateDir, "codex-version");
     if (execution.adapter.id === "claude-code") env.CLAUDE_CONFIG_DIR = path.join(stateDir, "claude-version");
     if (execution.adapter.id === "pi") {
@@ -51,6 +53,10 @@ export function metadataProcess(execution: ExecutionPlan, stateDir: string, kind
     command = [...(backend.auth === "claude-config" ? [] : ["--safe-mode", "--restricted"]),
       "--strict-mcp-config", "--mcp-config", '{"mcpServers":{}}', "--setting-sources", backend.auth === "claude-config" ? "user" : "",
       "--settings", '{"disableAllHooks":true}', "auth", "status", "--json"];
+  } else if (kind === "login" && execution.adapter.id === "antigravity" && request.strictTools && backend.auth === "agy-login") {
+    // The caller prepares a private metadata HOME with just the native login.
+    // No project customizations, prompt, tool endpoint or model request.
+    command = ["login", "--status"];
   } else if (kind === "login" && backend.auth === "pi-config") {
     const checkArgs = piAuthCheckArgs(request);
     if (!checkArgs) throw new Error("Pi login check requires an explicit model");
@@ -65,6 +71,9 @@ export function processSucceeded(result: ProcessResult): boolean {
   return result.exitCode === 0 && result.signal === null && !result.error && !result.cancelled && !result.timedOut;
 }
 export function assertCompatibleVersion(execution: ExecutionPlan, version: string): void {
+  if (execution.adapter.id === "antigravity" && execution.request.strictTools &&
+      version !== ANTIGRAVITY_STRICT_VERSION)
+    throw new Error("Strict tools require reviewed Antigravity CLI " + ANTIGRAVITY_STRICT_VERSION);
   if (execution.adapter.id === "codex" && execution.request.strictTools &&
       version !== "codex-cli " + CODEX_STRICT_VERSION)
     throw new Error("Strict tools require reviewed Codex CLI " + CODEX_STRICT_VERSION);
@@ -82,6 +91,12 @@ export function assertCompatibleVersion(execution: ExecutionPlan, version: strin
 /** Only verdicts leave this module; identity and native diagnostics remain private. */
 export function loginVerdict(execution: ExecutionPlan, result: ProcessResult): { passed: boolean; message: string } {
   const backend = execution.request.target.backend;
+  if (execution.adapter.id === "antigravity" && execution.request.strictTools && backend.auth === "agy-login") {
+    // agy login --status documents exit 0 for signed in. Its text can identify the user.
+    const passed = processSucceeded(result);
+    return { passed, message: passed ? "Native Antigravity CLI reports a cached login. Model access remains unverified."
+      : "Native Antigravity CLI did not confirm a cached login" };
+  }
   let passed = false;
   if (processSucceeded(result)) try {
     if (backend.auth === "chatgpt") passed = /^Logged in using ChatGPT\s*$/mu.test(`${result.stdout}\n${result.stderr}`);

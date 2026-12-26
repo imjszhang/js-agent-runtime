@@ -5,6 +5,7 @@ import { assertPlan, getAdapter } from "./plan.js";
 import { baseEnvironment, runProcess } from "./process.js";
 import { createRedactor } from "./redaction.js";
 import { operationalEnvironment, prepareStateDirectories } from "./run.js";
+import { prepareAcpHome } from "./antigravity-acp.js";
 import { integer, keys, record } from "./validation.js";
 import { metadataProcess, processSucceeded, assertCompatibleVersion, loginVerdict } from "./metadata.js";
 import type { ExecutionPlan, ProbeOptions, ProbeResult } from "./types.js";
@@ -21,10 +22,13 @@ export async function probe(input: ExecutionPlan, options: ProbeOptions = {}): P
   const temporary = await mkdtemp(path.join(tmpdir(), "js-agent-runtime-probe-")), redactor = createRedactor();
   for (const value of Object.values({ ...baseEnvironment(), ...operational })) if (/:\/\/[^\s/]+:[^\s/]+@/u.test(value)) redactor.add(value);
   try {
+    const strictAgy = execution.adapter.id === "antigravity" && execution.request.strictTools &&
+      execution.request.target.backend.auth === "agy-login";
     const invoke = async (kind: "version" | "login", args?: string[]) => {
       const command = metadataProcess(execution, temporary, kind, args);
       const env = { ...baseEnvironment(), ...operational, ...command.env };
       await prepareStateDirectories(env, temporary);
+      if (kind === "login" && strictAgy) await prepareAcpHome(env.HOME!, execution.request.workspace);
       const remaining = timeoutMs - (Date.now() - started);
       if (remaining <= 0) throw new Error("CLI metadata deadline exceeded");
       return runProcess({ ...command, env }, { timeoutMs: remaining, maxOutputBytes: 32_768, terminationGraceMs: 200, signal: options.signal });
@@ -51,9 +55,9 @@ export async function probe(input: ExecutionPlan, options: ProbeOptions = {}): P
     if (options.checkLogin) {
       const backend = execution.request.target.backend;
       if (backend.auth === "api-key" || backend.auth === "cursor-api-key" || backend.auth === "gemini-api-key") result.checks.push({ name: "login", status: "skipped", message: "API credentials are resolved only by run(); no provider request was made" });
-      else if (backend.auth === "agy-login") result.checks.push({ name: "login", status: "skipped", message: "Antigravity login is not probed; a headless run uses the CLI's cached Google login and fails during execution if it is missing" });
+      else if (backend.auth === "agy-login" && !strictAgy) result.checks.push({ name: "login", status: "skipped", message: "Antigravity login metadata is checked only for strict tool sessions" });
       else if (backend.auth === "pi-config" && backend.model === "configured") result.checks.push({ name: "login", status: "skipped", message: "Pi configured-model login is not probed without an explicit model; authentication is verified during execution" });
-      else if (["chatgpt", "claude-subscription", "claude-config", "cursor-login", "pi-config"].includes(backend.auth)) {
+      else if (strictAgy || ["chatgpt", "claude-subscription", "claude-config", "cursor-login", "pi-config"].includes(backend.auth)) {
         if (!versionPassed) result.checks.push({ name: "login", status: "skipped", message: "Login check skipped after executable compatibility check failed" });
         else try {
           const verdict = loginVerdict(execution, await invoke("login"));

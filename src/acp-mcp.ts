@@ -7,7 +7,7 @@ import type { McpHttpBridge, Rpc } from "./mcp-stdio.js";
 import type { LocalMcpClient } from "./mcp-local.js";
 
 type Upstream = McpHttpBridge | LocalMcpClient;
-type Admission = (tool: string) => Promise<(ok: boolean) => void>;
+type Admission = (tool: string, args: Row) => Promise<(ok: boolean) => void>;
 const relay = fileURLToPath(new URL("./acp-relay.js", import.meta.url));
 
 /** One private relay per explicit server. A permission label from the CLI
@@ -110,7 +110,7 @@ export class AcpMcp {
     } else if (method === "tools/call") {
       if (!this.listed || !row(params) || typeof params.name !== "string" || !this.names.has(params.name) ||
           (params.arguments !== undefined && !row(params.arguments))) throw new Error("Unauthorized MCP call");
-      const done = await this.admit(params.name);
+      const done = await this.admit(params.name, params.arguments ?? {});
       const result = await this.request("tools/call", { name: params.name, arguments: params.arguments ?? {} });
       if (!Array.isArray(result.content)) throw new Error("Invalid tool content");
       done(!result.isError);
