@@ -8,6 +8,8 @@ import type { RunRequest, StrictToolAdapter } from "./types.js";
 export const CODEX_STRICT_VERSION = "0.179.0-alpha.5.1";
 export const CODEX_PROVIDER = "js_agent_runtime_chatgpt";
 
+export const codexCallId = (turn: unknown, call: string) => JSON.stringify([turn, call]);
+
 /** App Server accepts only standalone function names in an isolated thread. */
 export function codexToolName(server: string, name: string): string {
   const full = "js_" + server + "__" + name;
@@ -78,7 +80,7 @@ export const codexStrictTools: StrictToolAdapter = {
     }
     ensure(nonempty(data.callId), "id_missing", "missing_tool_identity");
     const name = toolName(request, data.tool);
-    const id = JSON.stringify([data.turnId, data.callId]);
+    const id = codexCallId(data.turnId, data.callId);
     ensure(typeof data.argsHash === "string", "arguments_type", "agent_tool_shape");
     const call = { name, id, argsHash: data.argsHash };
     if (data.type === "item/tool/call") return [{ ...call, phase: "started" }];

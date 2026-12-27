@@ -41,7 +41,11 @@ export type RunRequest = {
   /** Require one loopback server, an explicit tool list and no built-in tools. */
   strictTools?: true;
   /** Reserve a zero-argument, session-local read of the last frozen tool result. */
-  toolRecovery?: { readTool: string };
+  toolRecovery?: {
+    readTool: string;
+    /** Return a non-execution notice instead of holding a successor RPC. */
+    onPending?: "request_read" | "recover_notice";
+  };
 };
 export type PlannedFile = { path: string; content: string; mode?: 0o600 | 0o700; encoding?: "utf8" | "latin1" };
 export type ProcessPlan = { executable: string; args: string[]; cwd: string; stdin: string; env: Record<string, string> };

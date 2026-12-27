@@ -37,9 +37,10 @@ export async function prepareStateDirectories(env: Record<string, string>, state
 }
 export async function run(input: ExecutionPlan, options: RunOptions = {}): Promise<RunResult> {
   const execution = assertPlan(input), { request } = execution;
+  let isNotice: ((id: string) => boolean) | undefined;
   if (request.toolRecovery) {
     const { signal, onEvent } = options;
-    claimRecoverySession(execution.planHash, signal, onEvent);
+    isNotice = claimRecoverySession(execution.planHash, signal, onEvent);
     // Keep the checked pair throughout asynchronous execution.
     options = { ...options, signal, onEvent };
   }
@@ -190,7 +191,7 @@ export async function run(input: ExecutionPlan, options: RunOptions = {}): Promi
         }, acp ? channel => acp!.start(channel, { bindings, tokens: acpTokens,
           stateDir: execution.stateDir, report: data => emit("tool", data), delivered })
           : driver ? channel => driver.connect(toolPort(channel, request.mcpServers![0]!, token!,
-            data => emit("raw", data), delivered), execution.runtimeVersion) : undefined);
+            data => emit("raw", data), delivered, isNotice), execution.runtimeVersion) : undefined);
         let parsed = parser.finish();
         let inspectionTimedOut = false, inspectionCancelled = false, inspectionVerified = false;
         if (adapter.id === "opencode" && processSucceeded(processResult) && !parseError && parsed.sessionId && !controller.signal.aborted) {

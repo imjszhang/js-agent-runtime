@@ -242,6 +242,28 @@ Only the most recent application result is held in memory as serialized JSON. It
 
 Persist `onDelivery` synchronously like `onReceipt`. It records `waiting` with a monotonic deadline, `retrieved` with both identities, and `retrieval_confirmed` only on an exact native match. `recovered: true` means the original was still outstanding at that point. A subsequent original completion is checked and reported separately as `late_completion`. Missing evidence never produces a synthetic `link`. A pending close records `unconfirmed` with the reason and timing. The session returns application `names` plus separate `reads` and `recovered` counts. Receipt data excludes raw results, IDs and credentials. Transport loss, conflicting evidence, invalid reads and storage errors stop the session. No CLI restart or business retry occurs.
 
+#### Request a read instead of waiting
+
+For clients that cannot request a read while another RPC is waiting, opt in with `toolRecovery: { readTool: read.name, onPending: "request_read" }`. The default remains one waiting successor. If the previous result is still unconfirmed when the next valid ordinary RPC arrives, that RPC receives a normal JSON tool reply with `status: "not_executed"`, `reason: "previous_result_unconfirmed"`, `readTool` and a message. It never enters `handle`. Ask the model to call the named read tool once with `{}` and decide afresh. The runtime never resubmits either operation.
+
+Persist the `not_executed` and `notice_confirmed` delivery receipts separately. They bind the declined request and its exact echo to the previous result's identity. They produce no business admission or link. The summary counts these exchanges in `notices`. Only the original completion or an independently confirmed read can settle the original. A new operation also requires the notice's own completion. Neither the notice nor a late echo extends the deadline. Conflicting, repeated or incomplete recovery attempts stop the session.
+
+#### Recover a missing notice in the same read
+
+Choose `toolRecovery: { readTool: read.name, onPending: "recover_notice" }` if the caller can also handle a `RecoveredResult<T>` response. Ordinary calls and reads after a confirmed notice work as above. If the notice is still missing when the dedicated read is announced, that one read returns both facts. For example, after a successful inventory lookup and a declined update, the read can return
+
+```json
+{"status":"recovered_result","skipped":{"tool":"update","status":"not_executed","reason":"previous_result_unconfirmed"},"previous":{"count":42}}
+```
+
+Tell the agent to use `previous` as the original result and decide again. The skipped operation never ran. Do not repeat the read or resubmit either operation automatically. The session classifies control replies by call identity. Business data resembling this envelope has no control authority.
+
+The notice receipt commits the expected joint response digest in `recoveryHash`. For a joint read, `retrieved` and `retrieval_confirmed` bind `noticeIdHash` and `originalOutputHash` in addition to the original identity and the exact response digest. Only the matching native completion of this read can resolve missing echoes. Count `recovered` and `noticeRecovered` independently. An intervening direct completion still counts once. Retain the original evidence gaps. A matching later echo of the skipped call produces `late_notice`, never a second confirmation. The summary separates `notices`, `recoveredNotices` and `lateNotices`. A conflicting late echo stops the session.
+
+An outstanding notice never permits an ordinary operation. The read has empty input, a distinct identity, the original deadline and no application callback. Missing read evidence, termination, concurrent RPCs and revocation still stop the session. Bounded trace points `blocked_read` and `blocked_operation` distinguish rejected overlaps without including tool arguments. Traces alone prove no delivery.
+
+Strict endpoints distinguish matched client cancellation (`rpc_cancelled`), bridge shutdown or timeout, transport loss (`rpc_disconnected`), simultaneous RPCs (`rpc_concurrent`), duplicate IDs, invalid authenticated requests and handler failures. The bundled stdio bridge reports only a bounded reason to a cooperating local endpoint. A lost connection alone cannot identify the cause or prove whether work ran.
+
 #### Adapter support
 
 `strictToolCapabilities(target)` describes static support. Use `plan` and `probe` to check platform, executable and login. CLI restrictions provide no OS sandbox guarantee.

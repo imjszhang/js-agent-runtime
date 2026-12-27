@@ -23,6 +23,9 @@ export class McpHttpBridge {
   private session?: string;
   private protocol?: string;
   private initialized = false;
+  private localCancellation = false;
+  private calling = new Set<string | number>();
+  private stopping = new Map<AbortController, Promise<void>>();
   private sequence = 0;
   private known = new Set<string>();
   private active = new Map<string | number, AbortController>();
@@ -47,7 +50,11 @@ export class McpHttpBridge {
   private async post(message: Rpc, signal: AbortSignal): Promise<Rpc | undefined> {
     const response = await this.transport(this.config.url, { method: "POST", headers: this.headers(), body: JSON.stringify(message), redirect: "error", signal });
     if (!response.ok) { await response.body?.cancel(); throw new Error("MCP upstream request failed"); }
-    if (message.method === "initialize") this.session = response.headers.get("mcp-session-id") ?? undefined;
+    if (message.method === "initialize") {
+      this.session = response.headers.get("mcp-session-id") ?? undefined;
+      this.localCancellation = new URL(this.config.url).hostname === "127.0.0.1" &&
+        response.headers.get("x-js-agent-cancel") === "1";
+    }
     if (message.id === undefined || response.status === 202 || response.status === 204) { await response.body?.cancel(); return; }
     if (!response.body) throw new Error("Missing MCP upstream response");
     const reader = response.body.getReader(), decoder = new TextDecoder();
@@ -96,11 +103,25 @@ export class McpHttpBridge {
     }
     throw new Error("MCP catalog exceeds page limit");
   }
+  private cancel(id: string | number, reason: "rpc_cancelled" | "bridge_timeout" | "bridge_closed") {
+    const controller = this.active.get(id);
+    if (!controller) return;
+    if (!this.localCancellation || !this.calling.has(id)) return controller.abort();
+    // Tell a strict loopback endpoint which in-flight request was cancelled.
+    // A failed notification falls back to socket closure, never a retry.
+    if (!this.stopping.has(controller)) {
+      const stopped = this.post({ jsonrpc: "2.0", method: "notifications/cancelled",
+        params: { requestId: id, reason } }, AbortSignal.timeout(1000))
+        .catch(() => undefined).then(() => controller.abort());
+      this.stopping.set(controller, stopped);
+    }
+    return this.stopping.get(controller);
+  }
   async handle(message: Rpc): Promise<Rpc | undefined> {
     const id = message.id;
     if (message.method === "notifications/cancelled") {
       const requestId = message.params?.requestId;
-      if (typeof requestId === "string" || typeof requestId === "number") this.active.get(requestId)?.abort();
+      if (typeof requestId === "string" || typeof requestId === "number") await this.cancel(requestId, "rpc_cancelled");
       return;
     }
     if (id === undefined) {
@@ -110,7 +131,7 @@ export class McpHttpBridge {
       }
       return;
     }
-    const controller = new AbortController(), timer = setTimeout(() => controller.abort(), TIMEOUT);
+    const controller = new AbortController(), timer = setTimeout(() => { void this.cancel(id, "bridge_timeout"); }, TIMEOUT);
     if (this.active.has(id)) { clearTimeout(timer); return { jsonrpc: "2.0", id, error: { code: -32600, message: "Duplicate request ID" } }; }
     this.active.set(id, controller);
     try {
@@ -133,18 +154,25 @@ export class McpHttpBridge {
           if (typeof name !== "string" || !this.permitted(name)) throw new Error("MCP tool is not allowed");
           if (!this.known.has(name)) await this.catalog(controller.signal);
           if (!this.known.has(name)) throw new Error("Unknown MCP tool");
+          controller.signal.throwIfAborted();
+          this.calling.add(id);
           const reply = await this.post({ jsonrpc: "2.0", id, method: "tools/call", params: { name, arguments: message.params?.arguments ?? {} } }, controller.signal);
-          if (!reply || reply.error || !("result" in reply)) throw new Error("MCP tool request failed");
+          if (this.stopping.has(controller) || !reply || reply.error || !("result" in reply)) throw new Error("MCP tool request failed");
           result = reply.result;
         } else return { jsonrpc: "2.0", id, error: { code: -32601, message: "MCP method is not supported" } };
       }
       return { jsonrpc: "2.0", id, result: this.sanitize(result) };
     } catch {
       return { jsonrpc: "2.0", id, error: { code: -32000, message: controller.signal.aborted ? "MCP request cancelled or timed out" : "MCP request failed or denied" } };
-    } finally { clearTimeout(timer); this.active.delete(id); }
+    } finally {
+      clearTimeout(timer);
+      this.calling.delete(id);
+      this.stopping.delete(controller);
+      this.active.delete(id);
+    }
   }
   async close(): Promise<void> {
-    for (const request of this.active.values()) request.abort();
+    await Promise.all([...this.active.keys()].map(id => this.cancel(id, "bridge_closed")));
     if (this.session) await this.transport(this.config.url, { method: "DELETE", headers: this.headers(), redirect: "error", signal: AbortSignal.timeout(2000) }).then(r => r.body?.cancel()).catch(() => {});
     this.session = undefined; this.token = "";
   }

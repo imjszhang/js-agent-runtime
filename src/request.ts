@@ -23,8 +23,12 @@ export function validateRequest(value: unknown): RunRequest {
   if (raw.toolRecovery !== undefined) {
     if (!result.strictTools) throw new Error("Tool recovery requires strict tools");
     const policy = record(raw.toolRecovery, "toolRecovery");
-    keys(policy, ["readTool"], "toolRecovery");
+    keys(policy, ["readTool", "onPending"], "toolRecovery");
     result.toolRecovery = { readTool: toolNames([policy.readTool])[0]! };
+    if (policy.onPending !== undefined) {
+      if (policy.onPending !== "request_read" && policy.onPending !== "recover_notice") throw new Error("Invalid toolRecovery.onPending");
+      result.toolRecovery.onPending = policy.onPending;
+    }
   }
   const names = new Set<string>();
   function serverName(value: unknown): string {

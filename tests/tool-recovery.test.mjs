@@ -19,10 +19,12 @@ const next = { name: 'apply', id: 'c', args: {} };
 const original = { count: 42, nested: ['private-value'] };
 const json = JSON.stringify(original);
 
-function exercise(target, scenario, options = {}) {
+function exercise(target, scenario, options = {}, onPending) {
   const facts = [], deliveries = [], trace = [], effects = [];
   const output = structuredClone(original);
-  const result = runToolSession(request(target), {
+  const input = request(target);
+  if (onPending) input.toolRecovery.onPending = onPending;
+  const result = runToolSession(input, {
     tools, serverName: 'counter',
     handle(name) { effects.push(name); return output; },
     onDelivery: e => deliveries.push(e), onReceipt: e => facts.push(e),
@@ -285,4 +287,268 @@ test('a rejected clock promise cannot authorize a wait or leak an unhandled reje
   await assert.rejects(r.result, { code: 'agent_receipt_failed' });
   assert.deepEqual(r.deliveries, []);
   await delay(5);
+});
+
+const declined = { ...next, id: 'private-skipped' };
+const withNotice = (target, scenario, options) => exercise(target, scenario, options, 'request_read');
+for (const target of targets) {
+  const adapter = target.harness.adapter;
+  for (const arrival of ['missing', 'before_rpc', 'before_echo', 'after_echo', 'after_read']) {
+    test(adapter + ' pending notice, original ' + arrival, { timeout: 5000 }, async () => {
+      const direct = arrival === 'before_rpc';
+      const recovered = ['missing', 'after_read'].includes(arrival);
+      const r = withNotice(target, async ({ native, call, effects, deliveries }) => {
+        native(first);
+        const value = await call(first);
+        native(declined);
+        if (direct) native(first, value);
+        const answer = await call(declined);
+        if (direct) {
+          assert.equal(answer, value);
+          native(declined, answer);
+          return;
+        }
+        assert.deepEqual(effects, ['apply']);
+        const notice = JSON.parse(answer);
+        assert.equal(notice.status, 'not_executed');
+        assert.equal(notice.readTool, 'retrieve');
+        assert.equal(notice.reason, 'previous_result_unconfirmed');
+        assert.doesNotMatch(answer, /private/);
+        if (arrival === 'before_echo') native(first, value);
+        native(declined, answer);
+        native(declined, answer);
+        if (arrival === 'after_echo') native(first, value);
+        if (arrival !== 'after_echo') {
+          native(read);
+          const copy = await call(read);
+          assert.equal(copy, json);
+          native(read, copy);
+          if (arrival === 'after_read') native(first, value);
+          const windows = deliveries.filter(d => d.phase === 'waiting');
+          assert.equal(windows[0].deadlineMs, windows[1].deadlineMs);
+        }
+        const a = deliveries.find(d => d.phase === 'not_executed');
+        const b = deliveries.find(d => d.phase === 'notice_confirmed');
+        assert.deepEqual(b, { ...a, phase: 'notice_confirmed' });
+        assert.equal(a.originalIdHash, deliveries[0].nativeIdHash);
+        assert.equal(a.outputHash, sha256(answer));
+        assert.notEqual(a.nativeIdHash, a.originalIdHash);
+        assert.deepEqual(effects, ['apply']);
+        native(next);
+        native(next, await call(next));
+      });
+      const summary = await r.result;
+      assert.equal(summary.notices, Number(!direct));
+      assert.equal(summary.recovered, Number(recovered));
+      assert.deepEqual(summary.names, ['apply', 'apply']);
+      assert.deepEqual(r.effects, summary.names);
+      assert.equal(r.facts.filter(f => f.phase === 'admitted').length, 2);
+      assert.equal(r.facts.filter(f => f.phase === 'link').length, recovered ? 1 : 2);
+      assert.ok(validToolTrace(r.trace, true));
+      assert.doesNotMatch(JSON.stringify([r.facts, r.deliveries, r.trace]), /private/);
+    });
+  }
+}
+
+for (const fault of ['changed', 'no_echo', 'repeat', 'another_read', 'lost_read', 'deadline', 'late_direct']) {
+  test('never authorize through a pending notice with ' + fault, { timeout: 5000 }, async () => {
+    const r = withNotice(targets[0], async ({ native, call, signal }) => {
+      native(first);
+      const value = await call(first);
+      native(declined);
+      const notice = await call(declined);
+      if (fault === 'changed') return native(declined, value);
+      if (fault === 'no_echo') return native(read);
+      if (fault === 'late_direct') native(first, value);
+      if (['deadline', 'late_direct'].includes(fault)) {
+        if (!signal.aborted) await once(signal, 'abort');
+        return;
+      }
+      native(declined, notice);
+      if (fault === 'repeat') return native(next);
+      native(read);
+      const copy = await call(read);
+      if (fault === 'lost_read') return native(next);
+      native(read, copy);
+      native({ ...read, id: 'extra' });
+    }, { remainingMs: () => ['deadline', 'late_direct'].includes(fault) ? 180 : 3000 });
+    await assert.rejects(r.result, e => e.detail === ({
+      changed: 'return_mismatch', no_echo: 'overlap_limit', repeat: 'invalid_result_read',
+      another_read: 'invalid_result_read', lost_read: 'invalid_result_read',
+      deadline: 'completion_unconfirmed', late_direct: 'notice_unconfirmed',
+    })[fault]);
+    assert.deepEqual(r.effects, ['apply']);
+    assert.equal(r.facts.filter(x => x.phase === 'admitted').length, 1);
+  });
+}
+
+test('notice receipts are synchronous barriers, including cancellation inside a sink', async () => {
+  for (const phase of ['not_executed', 'notice_confirmed']) for (const mode of ['cancel', 'throw', 'async']) {
+    const controller = new AbortController();
+    const r = withNotice(targets[0], async ({ native, call }) => {
+      native(first); await call(first);
+      native(declined); native(declined, await call(declined));
+      native(read);
+    }, { signal: controller.signal, onDelivery(d) {
+      if (d.phase !== phase) return;
+      if (mode === 'cancel') controller.abort();
+      if (mode === 'throw') throw Error('fixture');
+      if (mode === 'async') return Promise.resolve();
+    } });
+    await assert.rejects(r.result);
+    assert.deepEqual(r.effects, ['apply']);
+    assert.equal(r.trace.filter(t => t.phase === 'started').length, 2);
+  }
+  const invalid = exercise(targets[0], assert.fail, {}, 'assume_done');
+  await assert.rejects(invalid.result, /onPending/);
+});
+
+// No business request may be used as a substitute for a recovery read.
+// Each adapter uses its own decoder and the real, private HTTP endpoint.
+const joint = (target, scenario, options) => exercise(target, scenario, options, 'recover_notice');
+const wrapped = {
+  status: 'recovered_result',
+  skipped: { tool: 'apply', status: 'not_executed', reason: 'previous_result_unconfirmed' },
+  previous: original,
+};
+for (const target of targets) {
+  const adapter = target.harness.adapter;
+  for (const arrival of ['none', 'original_first', 'before_rpc', 'both_in_flight', 'late', 'reverse_late']) {
+    test(adapter + ' binds a read to the original and its pending notice: ' + arrival, async () => {
+      let samples = 0;
+      const r = joint(target, async ({ native, call, output, effects, deliveries }) => {
+        native(first);
+        const value = await call(first);
+        output.nested[0] = 'not the frozen value';
+        native(declined);
+        const notice = await call(declined);
+        if (arrival === 'original_first') native(first, value);
+        native(read);
+        if (arrival === 'before_rpc') native(declined, notice);
+        const copy = await call(read);
+        assert.deepEqual(JSON.parse(copy), wrapped);
+        assert.equal(JSON.stringify(JSON.parse(copy).previous), value);
+        assert.deepEqual(effects, ['apply']);
+        if (arrival === 'both_in_flight') { native(declined, notice); native(first, value); }
+        native(read, copy);
+        native(read, copy);
+        assert.deepEqual(effects, ['apply']);
+        const waiting = deliveries.filter(d => d.phase === 'waiting');
+        assert.equal(waiting.length, 2);
+        assert.equal(waiting[0].deadlineMs, waiting[1].deadlineMs);
+        assert.equal(waiting[0].boundary, waiting[1].boundary);
+        assert.equal(samples, 1);
+        const pending = deliveries.find(d => d.phase === 'not_executed');
+        const received = deliveries.find(d => d.phase === 'retrieved');
+        const confirmed = deliveries.find(d => d.phase === 'retrieval_confirmed');
+        assert.equal(pending.recoveryHash, sha256(copy));
+        assert.equal(pending.outputHash, sha256(notice));
+        assert.equal(received.outputHash, pending.recoveryHash);
+        assert.equal(received.originalOutputHash, sha256(value));
+        assert.equal(received.originalIdHash, pending.originalIdHash);
+        assert.equal(received.noticeIdHash, pending.nativeIdHash);
+        assert.equal(new Set([received.nativeIdHash, received.noticeIdHash, received.originalIdHash]).size, 3);
+        assert.deepEqual(confirmed, { ...received, phase: 'retrieval_confirmed',
+          recovered: !['original_first', 'both_in_flight'].includes(arrival),
+          noticeRecovered: !['before_rpc', 'both_in_flight'].includes(arrival) });
+        native(next);
+        const fresh = await call(next);
+        if (arrival === 'late') { native(first, value); native(declined, notice); native(declined, notice); }
+        if (arrival === 'reverse_late') { native(declined, notice); native(first, value); }
+        native(next, fresh);
+      }, { remainingMs() { samples++; return 30000; } });
+      const summary = await r.result;
+      assert.equal(summary.notices + summary.recoveredNotices, 1);
+      assert.equal(summary.reads, 1);
+      assert.equal(summary.lateNotices, Number(arrival.endsWith('late')));
+      assert.equal(summary.notices, r.deliveries.filter(d => d.phase === 'notice_confirmed').length);
+      assert.equal(summary.lateNotices, r.deliveries.filter(d => d.phase === 'late_notice').length);
+      assert.equal(summary.recovered + r.facts.filter(f => f.phase === 'link').length, 2);
+      assert.deepEqual(summary.names, ['apply', 'apply']);
+      assert.deepEqual(r.effects, summary.names);
+      assert.equal(r.facts.filter(f => f.phase === 'admitted').length, 2);
+      assert.equal(samples, 2);
+      assert.ok(validToolTrace(r.trace, true));
+      assert.doesNotMatch(JSON.stringify([r.facts, r.deliveries, r.trace]), /private/);
+    });
+  }
+
+  test(adapter + ' confirmed notice still uses the plain snapshot in recover_notice', async () => {
+    const r = joint(target, async ({ native, call }) => {
+      native(first);
+      const value = await call(first);
+      native(declined);
+      native(declined, await call(declined));
+      native(read);
+      const copy = await call(read);
+      assert.equal(copy, value);
+      native(read, copy);
+    });
+    const summary = await r.result;
+    assert.equal(summary.notices, 1);
+    assert.equal(summary.recoveredNotices, 0);
+    assert.equal(summary.recovered, 1);
+    assert.deepEqual(r.effects, ['apply']);
+  });
+
+  for (const fault of ['ordinary', 'wrong_args', 'read_unconfirmed', 'forged_read', 'changed_notice',
+    'changed_original', 'another_read', 'late_conflict', 'lost_read_echo', 'terminal_without_read']) {
+    test(adapter + ' rejects unproven joint delivery: ' + fault, async () => {
+      const r = joint(target, async ({ native, call }) => {
+        native(first);
+        const value = await call(first);
+        native(declined);
+        await call(declined);
+        if (fault === 'terminal_without_read') return native(first, value);
+        if (fault === 'ordinary') return native(next);
+        if (fault === 'wrong_args') return native({ ...read, args: { retry: true } });
+        native(read);
+        const copy = await call(read);
+        if (fault === 'read_unconfirmed') return native(next);
+        if (fault === 'lost_read_echo') return;
+        if (fault === 'forged_read') return native(read, value);
+        if (fault === 'changed_notice') return native(read, copy.replace('not_executed', 'executed'));
+        if (fault === 'changed_original') return native(read, copy.replace('42', '43'));
+        native(read, copy);
+        if (fault === 'late_conflict') return native(declined, value);
+        native({ ...read, id: 'extra' });
+      });
+      await assert.rejects(r.result, error => {
+        assert.equal(error.code, 'unverified_agent_tools');
+        assert.ok(validToolTrace(error.diagnostic.trace));
+        return true;
+      });
+      if (['ordinary', 'read_unconfirmed'].includes(fault)) assert.ok(r.trace.some(t => t.phase === 'blocked_operation'));
+      if (['wrong_args', 'another_read'].includes(fault)) assert.ok(r.trace.some(t => t.phase === 'blocked_read'));
+      assert.deepEqual(r.effects, ['apply']);
+      assert.equal(r.facts.filter(f => f.phase === 'admitted').length, 1);
+    });
+  }
+}
+
+test('joint recovery never renews authority or crosses a failed delivery barrier', { timeout: 8000 }, async () => {
+  for (const scenario of ['deadline', 'throw', 'async', 'cancel']) {
+    const controller = new AbortController();
+    let clocks = 0;
+    const r = joint(targets[0], async ({ native, call, signal }) => {
+      native(first); await call(first);
+      native(declined); await call(declined);
+      native(read);
+      const copy = await call(read);
+      if (scenario === 'deadline' && !signal.aborted) await once(signal, 'abort');
+      native(read, copy);
+      native(next);
+    }, {
+      signal: controller.signal, remainingMs() { clocks++; return scenario === 'deadline' ? 400 : 3000; },
+      onDelivery(e) {
+        if (e.phase !== 'retrieval_confirmed') return;
+        if (scenario === 'cancel') controller.abort();
+        if (scenario === 'throw') throw Error('storage unavailable');
+        if (scenario === 'async') return Promise.resolve();
+      },
+    });
+    await assert.rejects(r.result, e => scenario !== 'deadline' || e.detail === 'completion_unconfirmed');
+    assert.deepEqual(r.effects, ['apply']);
+    assert.equal(clocks, 1);
+  }
 });

@@ -1,4 +1,7 @@
 import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { createInterface } from "node:readline";
+import { fileURLToPath } from "node:url";
 import { once } from "node:events";
 import { request } from "node:http";
 import test from "node:test";
@@ -157,7 +160,7 @@ test("a lost reply revokes a strict session even while the tool is waiting", { t
   const revoked = new Promise(resolve => revoke = resolve);
   const { endpoint, headers, connect, send } = await fixture(t, {
     handle: async () => { started(); await gate; return true; },
-    reject: () => { revoke(); throw Error("an observer cannot prevent shutdown"); }
+    reject: reason => { revoke(reason); throw Error("an observer cannot prevent shutdown"); }
   });
   await connect();
   const req = request(endpoint.url, { method: "POST", headers, agent: false });
@@ -166,8 +169,64 @@ test("a lost reply revokes a strict session even while the tool is waiting", { t
   await ready;
   try {
     req.destroy();
-    await revoked;
+    assert.equal(await revoked, "rpc_disconnected");
     await assert.rejects(send(call(2)));
   } finally { finish(); }
   await endpoint.close();
 });
+
+for (const kind of ["rpc_concurrent", "rpc_invalid", "rpc_cancelled", "bridge_timeout", "bridge_closed", "id_conflict"]) {
+  test("authenticated stop reports only " + kind, { timeout: 5000 }, async t => {
+    let entered, release, count = 0;
+    const reasons = [];
+    const started = new Promise(resolve => entered = resolve);
+    const gate = new Promise(resolve => release = resolve);
+    const { send, connect } = await fixture(t, {
+      handle: () => { count++; entered(); return gate; },
+      reject: reason => reasons.push(reason),
+    });
+    await connect();
+    const pending = send(call(1)).catch(() => {});
+    try {
+      await started;
+      const cancel = (requestId, reason) => rpc(undefined, "notifications/cancelled", { requestId, reason });
+      assert.equal((await send(cancel(2, "stale"))).status, 202);
+      assert.deepEqual(reasons, []);
+      if (kind === "rpc_invalid") await send("bad body");
+      else if (kind === "rpc_concurrent") await send(call(2));
+      else if (kind === "id_conflict") await send(call(1));
+      else if (kind === "bridge_closed") await send(undefined, {}, "DELETE");
+      else await send(cancel(1, kind === "rpc_cancelled" ? "private-client-message" : kind));
+      assert.equal(count, 1);
+      assert.deepEqual(reasons, [kind]);
+    } finally { release(true); await pending; }
+  });
+}
+
+for (const stop of ["cancel", "eof"]) {
+  test("real stdio bridge preserves " + stop + " while a local call is in flight", { timeout: 10000 }, async t => {
+    let enter, revoke, release;
+    const started = new Promise(resolve => enter = resolve);
+    const rejected = new Promise(resolve => revoke = resolve);
+    const gate = new Promise(resolve => release = resolve);
+    const endpoint = await openToolEndpoint({
+      tools: catalog(), handle: () => { enter(); return gate; }, reject: revoke,
+    });
+    const tokenEnv = "JS_AGENT_RUNTIME_MCP_TOKEN_0";
+    const bridge = spawn(process.execPath, [fileURLToPath(new URL("../dist/mcp-stdio.js", import.meta.url)),
+      JSON.stringify({ url: endpoint.url, tokenEnv, enabledTools: ["measure"] })],
+      { env: { [tokenEnv]: endpoint.token, NODE_USE_ENV_PROXY: "0" } });
+    const closed = once(bridge, "close");
+    const out = createInterface({ input: bridge.stdout })[Symbol.asyncIterator]();
+    const write = message => bridge.stdin.write(JSON.stringify(message) + "\n");
+    t.after(async () => { release(true); bridge.stdin.end(); await endpoint.close(); await closed; });
+    write(init);
+    assert.ok(JSON.parse((await out.next()).value).result);
+    write(rpc(undefined, "notifications/initialized"));
+    write(call(1));
+    await started;
+    if (stop === "cancel") write(rpc(undefined, "notifications/cancelled", { requestId: 1, reason: "private" }));
+    else bridge.stdin.end();
+    assert.equal(await rejected, stop === "cancel" ? "rpc_cancelled" : "bridge_closed");
+  });
+}

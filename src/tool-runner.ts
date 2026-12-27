@@ -49,7 +49,7 @@ export async function runToolSession(input: ToolRunRequest, options: ToolRunOpti
   const endpoint = await openToolEndpoint({
     signal, tools, maxBodyBytes, integersOnly, serverName: serverInfoName,
     capture: () => session?.capture() ?? null,
-    reject: () => session?.reject(),
+    reject: reason => session?.reject(reason),
     handle: (name, args, id, ticket) => session!.invoke(ticket, name, args, id,
       (sessionId, live) => handle(name, args, sessionId, live)),
   });
