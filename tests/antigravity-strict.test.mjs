@@ -66,9 +66,9 @@ for (const [scenario, cause, exit, initialized, terminal, outstanding] of [
   ['before-echo', 'output_limit', 'signal', true, false, 1],
   ['before-permission', 'output_limit', 'signal', true, false, 1],
   ['after-terminal', 'output_limit', 'signal', true, true, 0],
-  ['exit-code', 'process_exit', 'nonzero', true, false, 0],
-  ['exit-signal', 'process_signal', 'signal', true, false, 0],
-  ['early-zero', 'unknown', 'zero', true, false, 0],
+  ['exit-code', 'process_exit', 'nonzero', false, false, 0],
+  ['exit-signal', 'process_signal', 'signal', false, false, 0],
+  ['early-zero', 'unknown', 'zero', false, false, 0],
   ['protocol-fault', 'invalid_protocol', 'signal', true, false, 0],
   ['provider-fault', 'provider_failed', 'signal', true, false, 0],
 ]) test('strict runtime verifies termination at ' + scenario, posix, async t => {
@@ -82,7 +82,7 @@ for (const [scenario, cause, exit, initialized, terminal, outstanding] of [
     assert.equal(validToolTermination(JSON.parse(JSON.stringify(d))), true);
     assert.equal(toolSessionTermination({ ...error, termination: d }), undefined);
     assert.equal(validToolTermination({ ...d, secret: 'private' }), false);
-    assert.equal(validToolTermination({ ...d, source: 'runtime' }), false);
+    assert.equal(validToolTermination({ ...d, source: 'forged' }), false);
     assert.equal(validToolTermination({ ...d, stdoutBytes: -1 }), false);
     assert.equal(validToolTermination({ ...d, exit: 'zero', exitCode: 2 }), false);
     assert.equal(validToolTermination({ ...d, terminal: true, outstanding: 1 }), false);

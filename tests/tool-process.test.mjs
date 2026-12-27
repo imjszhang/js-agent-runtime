@@ -81,6 +81,10 @@ try {
   emit({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'change', content }] } });
   if (existsSync(fixture('oversize'))) {
     while (!existsSync(fixture('linked'))) await delay(5);
+    process.once('SIGTERM', async () => {
+      await closed; // Reap the bridge before terminating this process group.
+      process.kill(process.pid, 'SIGTERM');
+    });
     process.stderr.write('x'.repeat(4096));
     await new Promise(() => {});
   }

@@ -58,7 +58,16 @@ assert.equal(start.params.mcpServers.length, 1);
 const [server] = start.params.mcpServers;
 assert.equal(server.name, 'player');
 assert.deepEqual(server.env, []);
+// Exercise the child exit alone. A relay that disconnects first is a
+// separate transport fault, and its process group may outlive the CLI.
+const fault = process.env.ACP_FAULT;
+if (['exit-code', 'exit-signal', 'early-zero'].includes(fault)) {
+  console.error('Process output exceeded 8192 bytes');
+  if (fault === 'exit-signal') process.kill(process.pid, 'SIGKILL');
+  else process.exit(fault === 'exit-code' ? 7 : 0);
+}
 const relay = spawn(server.command, server.args, { stdio: ['pipe', 'pipe', 'inherit'] });
+const reaped = new Promise(resolve => relay.once('close', resolve));
 const out = lines(relay.stdout);
 let seq = 0;
 async function rpc(method, params) {
@@ -73,7 +82,6 @@ await rpc('initialize', { protocolVersion: '2025-11-25' });
 relay.stdin.write(JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized', params: {} }) + '\n');
 const { tools } = await rpc('tools/list', {});
 assert.deepEqual(tools.map(tool => tool.name), ['adjust', 'recover_result']);
-const fault = process.env.ACP_FAULT;
 mark('session');
 send({ id: start.id, result: {
   sessionId,
@@ -89,9 +97,17 @@ assert.equal(prompt.method, 'session/prompt');
 assert.equal(prompt.params.sessionId, sessionId);
 const scenario = prompt.params.prompt[0].text;
 async function overflow(stream = process.stderr) {
-  stream.write('私'.repeat(4096)); // 12,288 bytes, never copied to diagnostics
+  const text = '私'.repeat(4096); // 12,288 bytes, never copied to diagnostics
+  if (stream === process.stdout) update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text } });
+  else stream.write(text);
   await new Promise(() => {});
 }
+// Keep process cleanup independent from the injected fault. Reap our relay
+// before exiting so a zombie-only group cannot cause a second EPERM on macOS.
+process.once('SIGTERM', async () => {
+  await reaped;
+  process.kill(process.pid, 'SIGTERM');
+});
 if (scenario === 'before-init') await overflow();
 let count = 0;
 async function call(name, args) {
@@ -144,7 +160,7 @@ const original = await call('adjust', { delta: -2 });
 // After the last echo, keep serving until the runtime closes the process.
 // The two pipes are independent. Wait for the host's link before racing
 // stderr or closing either transport. No sleep is used as proof of delivery.
-if (['after-echo', 'transport-fault', 'exit-code', 'exit-signal', 'early-zero'].includes(scenario)) {
+if (['after-echo', 'transport-fault'].includes(scenario)) {
   while (true) {
     try { lstatSync(new URL('./linked', import.meta.url)); break; }
     catch { await delay(5); }
@@ -163,11 +179,6 @@ if (scenario === 'protocol-fault') {
 if (scenario === 'provider-fault') {
   send({ id: prompt.id, error: { code: -1, message: 'Process output exceeded 8192 bytes' } });
   await new Promise(() => {});
-}
-if (scenario === 'exit-code' || scenario === 'exit-signal' || scenario === 'early-zero') {
-  console.error('Process output exceeded 8192 bytes');
-  if (scenario === 'exit-signal') process.kill(process.pid, 'SIGKILL');
-  else process.exit(scenario === 'exit-code' ? 7 : 0);
 }
 if (scenario === 'joint-recovery') {
   const notice = JSON.parse(await call('adjust', { delta: 5 }));
