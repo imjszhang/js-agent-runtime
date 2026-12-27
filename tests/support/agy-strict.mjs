@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { appendFileSync, lstatSync, readFileSync, writeFileSync } from 'node:fs';
 import { createInterface } from 'node:readline';
+import { setTimeout as delay } from 'node:timers/promises';
 
 const mark = phase => appendFileSync(new URL('./steps', import.meta.url), phase + '\n');
 const argv = process.argv.slice(2);
@@ -57,7 +58,16 @@ assert.equal(start.params.mcpServers.length, 1);
 const [server] = start.params.mcpServers;
 assert.equal(server.name, 'player');
 assert.deepEqual(server.env, []);
+// Exercise the child exit alone. A relay that disconnects first is a
+// separate transport fault, and its process group may outlive the CLI.
+const fault = process.env.ACP_FAULT;
+if (['exit-code', 'exit-signal', 'early-zero'].includes(fault)) {
+  console.error('Process output exceeded 8192 bytes');
+  if (fault === 'exit-signal') process.kill(process.pid, 'SIGKILL');
+  else process.exit(fault === 'exit-code' ? 7 : 0);
+}
 const relay = spawn(server.command, server.args, { stdio: ['pipe', 'pipe', 'inherit'] });
+const reaped = new Promise(resolve => relay.once('close', resolve));
 const out = lines(relay.stdout);
 let seq = 0;
 async function rpc(method, params) {
@@ -72,7 +82,6 @@ await rpc('initialize', { protocolVersion: '2025-11-25' });
 relay.stdin.write(JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized', params: {} }) + '\n');
 const { tools } = await rpc('tools/list', {});
 assert.deepEqual(tools.map(tool => tool.name), ['adjust', 'recover_result']);
-const fault = process.env.ACP_FAULT;
 mark('session');
 send({ id: start.id, result: {
   sessionId,
@@ -87,6 +96,19 @@ const prompt = await next();
 assert.equal(prompt.method, 'session/prompt');
 assert.equal(prompt.params.sessionId, sessionId);
 const scenario = prompt.params.prompt[0].text;
+async function overflow(stream = process.stderr) {
+  const text = '私'.repeat(4096); // 12,288 bytes, never copied to diagnostics
+  if (stream === process.stdout) update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text } });
+  else stream.write(text);
+  await new Promise(() => {});
+}
+// Keep process cleanup independent from the injected fault. Reap our relay
+// before exiting so a zombie-only group cannot cause a second EPERM on macOS.
+process.once('SIGTERM', async () => {
+  await reaped;
+  process.kill(process.pid, 'SIGTERM');
+});
+if (scenario === 'before-init') await overflow();
 let count = 0;
 async function call(name, args) {
   const read = name === 'recover_result';
@@ -117,6 +139,7 @@ async function call(name, args) {
     { optionId: 'always', kind: 'allow_always' }, { optionId: 'no', kind: 'reject_once' },
     { optionId: 'once', kind: 'allow_once' },
   ];
+  if (read && scenario === 'before-permission') await overflow(process.stdout);
   const toolCall = structuredClone(frame);
   if (scenario === 'permission') toolCall.rawInput.Arguments = { delta: 99 };
   send({ id, method: 'session/request_permission', params: { sessionId, toolCall, options } });
@@ -132,6 +155,7 @@ async function call(name, args) {
   const result = await rpc('tools/call', { name, arguments: scenario === 'arguments' ? { delta: 99 } : args });
   const value = result.content[0].text;
   assert.equal(typeof value, 'string');
+  if (scenario === 'before-echo') await overflow();
   if (scenario === 'joint-recovery' && !read) {
     // The MCP replies arrived. Only the two provider completion frames went missing.
     mark('lost-' + count);
@@ -147,6 +171,29 @@ async function call(name, args) {
   return value;
 }
 const original = await call('adjust', { delta: -2 });
+// After the last echo, keep serving until the runtime closes the process.
+// The two pipes are independent. Wait for the host's link before racing
+// stderr or closing either transport. No sleep is used as proof of delivery.
+if (['after-echo', 'transport-fault'].includes(scenario)) {
+  while (true) {
+    try { lstatSync(new URL('./linked', import.meta.url)); break; }
+    catch { await delay(5); }
+  }
+}
+if (scenario === 'after-echo') await overflow();
+if (scenario === 'stdout-cap') await overflow(process.stdout);
+if (scenario === 'transport-fault') {
+  relay.stdin.write('not-json\n');
+  await new Promise(() => {});
+}
+if (scenario === 'protocol-fault') {
+  console.log('not-json');
+  await overflow(process.stdout);
+}
+if (scenario === 'provider-fault') {
+  send({ id: prompt.id, error: { code: -1, message: 'Process output exceeded 8192 bytes' } });
+  await new Promise(() => {});
+}
 if (scenario === 'joint-recovery') {
   const notice = JSON.parse(await call('adjust', { delta: 5 }));
   assert.equal(notice.status, 'not_executed');
@@ -164,5 +211,6 @@ const close = await next();
 assert.equal(close.method, 'session/close');
 assert.equal(close.params.sessionId, sessionId);
 mark('close');
+if (scenario === 'after-terminal') await overflow();
 send({ id: close.id, result: {} });
 for await (const extra of input) assert.fail(extra);

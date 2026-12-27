@@ -4,7 +4,8 @@ import { openToolEndpoint } from "./tool-endpoint.js";
 import { createToolSession } from "./tool-session.js";
 import type { ToolEndpointOptions } from "./tool-endpoint.js";
 import type { ToolSessionOptions } from "./tool-session.js";
-import type { RunRequest } from "./types.js";
+import { bindStop } from "./tool-termination.js";
+import type { RunRequest, RunResult } from "./types.js";
 
 export type ToolRunRequest = Omit<RunRequest, "strictTools" | "mcpServers" | "stdioMcpServers">;
 export type ToolRunOptions = Omit<ToolSessionOptions, "requireRunIdentity"> &
@@ -45,6 +46,7 @@ export async function runToolSession(input: ToolRunRequest, options: ToolRunOpti
       throw new TypeError("Expected a zero-argument recovery tool with an empty object schema");
   }
   const ref = "LOCAL_TOOL_SESSION";
+  let result: RunResult | undefined;
   let session: ReturnType<typeof createToolSession> | undefined;
   const endpoint = await openToolEndpoint({
     signal, tools, maxBodyBytes, integersOnly, serverName: serverInfoName,
@@ -65,7 +67,7 @@ export async function runToolSession(input: ToolRunRequest, options: ToolRunOpti
     session.signal.addEventListener("abort", endpoint.close, { once: true });
     onStart?.();
     session.signal.throwIfAborted();
-    const result = await execute(execution, {
+    result = await execute(execution, {
       signal: session.signal, onEvent: session.event,
       resolveCredential: key => key === ref ? endpoint.token : undefined,
     });
@@ -75,5 +77,6 @@ export async function runToolSession(input: ToolRunRequest, options: ToolRunOpti
   } finally {
     session?.close();
     await endpoint.close();
+    if (session && result) bindStop(result, session.signal, session.error);
   }
 }

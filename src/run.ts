@@ -9,6 +9,7 @@ import { assertPlan, getAdapter, RUNTIME_VERSION } from "./plan.js";
 import { parseToolJson } from "./tool-json.js";
 import { interactive, toolPort } from "./tool-stdio.js";
 import { baseEnvironment, runProcess, runStdioProcess } from "./process.js";
+import { finishStop, type ProcessStop } from "./tool-termination.js";
 import { createRedactor } from "./redaction.js";
 import { absolute, envName, overlaps } from "./validation.js";
 import { builtInIds, metadataProcess, processSucceeded, assertCompatibleVersion, loginVerdict } from "./metadata.js";
@@ -48,6 +49,8 @@ export async function run(input: ExecutionPlan, options: RunOptions = {}): Promi
   const env = operationalEnvironment(options.env), adapter = getAdapter(execution.adapter.id);
   for (const value of Object.values({ ...baseEnvironment(), ...env })) if (/:\/\/[^\s/]+:[^\s/]+@/u.test(value)) redactor.add(value);
   let ownedState = false, logDir: string | undefined, sequence = 0, callbackError = false, parseError: string | null = null, metadataTimedOut = false;
+  let sample: ProcessStop | undefined;
+  let cleanupFailed = false, runtimeFailed = false;
   let mcpStartupError: string | null = null;
   let acp: AntigravityAcp | undefined;
   let callbackQueue = Promise.resolve();
@@ -55,10 +58,11 @@ export async function run(input: ExecutionPlan, options: RunOptions = {}): Promi
   const onAbort = (): void => controller.abort(); options.signal?.addEventListener("abort", onAbort, { once: true });
   if (options.signal?.aborted) controller.abort();
   const result: RunResult = { schemaVersion: 1, runtimeVersion: RUNTIME_VERSION, runId: request.runId, planHash: execution.planHash, adapter: execution.adapter, status: "failed", text: "", usage: null, cost: null, sessionId: null, responseModel: null, exitCode: null, signal: null, error: null, startedAt, finishedAt: startedAt, durationMs: 0 };
-  function emit(type: EventType, data: unknown): void {
+  function emit(type: EventType, data: unknown): RuntimeEvent {
     const event: RuntimeEvent = redactor.value({ schemaVersion: 1, runId: request.runId, sequence: ++sequence, time: new Date().toISOString(), type, data });
     if (logDir) appendFileSync(path.join(logDir, "events.jsonl"), JSON.stringify(event) + "\n", { mode: 0o600 });
     if (options.onEvent) callbackQueue = callbackQueue.then(() => callbackError ? undefined : options.onEvent!(event)).then(() => undefined).catch(() => { callbackError = true; controller.abort(); });
+    return event;
   }
   try {
     if (controller.signal.aborted) { result.status = "cancelled"; result.error = "Run cancelled before start"; }
@@ -202,7 +206,8 @@ export async function run(input: ExecutionPlan, options: RunOptions = {}): Promi
         }, acp ? channel => acp!.start(channel, { bindings, tokens: acpTokens,
           stateDir: execution.stateDir, report: data => emit(request.strictTools ? "raw" : "tool", data), delivered })
           : driver ? channel => driver.connect(toolPort(channel, request.mcpServers![0]!, token!,
-            data => emit("raw", data), delivered, isNotice), execution.runtimeVersion) : undefined);
+            data => emit("raw", data), delivered, isNotice), execution.runtimeVersion) : undefined,
+          measured => { sample = measured; });
         let parsed = parser.finish();
         let inspectionTimedOut = false, inspectionCancelled = false, inspectionVerified = false;
         if (adapter.id === "opencode" && processSucceeded(processResult) && !parseError && parsed.sessionId && !controller.signal.aborted) {
@@ -234,12 +239,13 @@ export async function run(input: ExecutionPlan, options: RunOptions = {}): Promi
       }
     }
   } catch (cause) {
+    runtimeFailed = true;
     result.status = options.signal?.aborted ? "cancelled" : metadataTimedOut || Date.now() - started >= request.timeoutMs ? "timed_out" : "failed";
     result.error = cause instanceof Error ? cause.message : "Runtime failed";
   } finally {
     options.signal?.removeEventListener("abort", onAbort);
-    if (acp) await acp.dispose().catch(() => { result.status = "failed"; result.error = "Failed to revoke Antigravity MCP session"; });
-    if (ownedState) await rm(execution.stateDir, { recursive: true, force: true }).catch(() => { result.status = "failed"; result.error = "Failed to clean up temporary runtime state"; });
+    if (acp) await acp.dispose().catch(() => { cleanupFailed = true; result.status = "failed"; result.error = "Failed to revoke Antigravity MCP session"; });
+    if (ownedState) await rm(execution.stateDir, { recursive: true, force: true }).catch(() => { cleanupFailed = true; result.status = "failed"; result.error = "Failed to clean up temporary runtime state"; });
   }
   // Ordered observers have a bounded drain; a broken observer cannot keep a run alive forever.
   async function drainCallbacks(): Promise<void> {
@@ -252,10 +258,18 @@ export async function run(input: ExecutionPlan, options: RunOptions = {}): Promi
   result.finishedAt = new Date().toISOString(); result.durationMs = Date.now() - started;
   const safe = redactor.value(result);
   try {
-    emit(safe.status, { status: safe.status, error: safe.error });
+    const terminal = emit(safe.status, { status: safe.status, error: safe.error });
     await drainCallbacks();
     if (callbackError) { safe.status = "failed"; safe.error = "Runtime event observer failed or did not settle"; }
     if (logDir) writeFileSync(path.join(logDir, "result.json"), JSON.stringify(safe, null, 2) + "\n", { mode: 0o600, flag: "wx" });
+    if (request.strictTools && sample && safe.status !== "completed") {
+      if (cleanupFailed) sample.cleanup = "unconfirmed";
+      const cause = cleanupFailed ? "cleanup_failed" : callbackError ? "observer_failed" :
+        result.status === "cancelled" ? "cancelled" : result.status === "timed_out" ? "timeout" :
+        mcpStartupError ? "transport_failed" : parseError ? "invalid_protocol" :
+        runtimeFailed ? "unknown" : sample.cause ?? "unknown";
+      finishStop(safe, terminal, options.signal, sample, cause, acp?.unprojectedCalls ?? 0);
+    }
   } catch { safe.status = "failed"; safe.error = "Failed to persist runtime result"; }
   return safe;
 }

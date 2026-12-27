@@ -1,6 +1,7 @@
 import { spawn, spawnSync } from "node:child_process";
 import path from "node:path";
 import { StringDecoder } from "node:string_decoder";
+import type { ProcessStop } from "./tool-termination.js";
 import type { ProcessPlan } from "./types.js";
 
 export type ProcessOptions = { signal?: AbortSignal; timeoutMs: number; maxOutputBytes?: number; terminationGraceMs?: number; onLine?: (stream: "stdout" | "stderr", line: string) => void };
@@ -44,9 +45,10 @@ export function runProcess(processPlan: ProcessPlan, options: ProcessOptions): P
 }
 
 /** Internal interactive protocols use the same time, output and process-tree limits. */
-export type StdioChannel = { send(packet: unknown): void; end(): void; fail(): void; signal: AbortSignal };
+export type StdioChannel = { send(packet: unknown): void; end(): void; fail(reason?: "transport_failed" | "provider_failed"): void; signal: AbortSignal };
 export async function runStdioProcess(processPlan: ProcessPlan, options: ProcessOptions,
-                                      connect?: (channel: StdioChannel) => void): Promise<ProcessResult> {
+                                      connect?: (channel: StdioChannel) => void,
+                                      observe?: (sample: ProcessStop) => void): Promise<ProcessResult> {
   const empty = (): ProcessResult => ({ stdout: "", stderr: "", exitCode: null, signal: null, timedOut: false, cancelled: false, error: null });
   if (options.signal?.aborted) return { ...empty(), cancelled: true, error: "Run cancelled before process start" };
   return new Promise(resolve => {
@@ -54,7 +56,9 @@ export async function runStdioProcess(processPlan: ProcessPlan, options: Process
     const live = new AbortController();
     // On Windows `detached` means DETACHED_PROCESS (no console), not a process group.
     const child = spawn(processPlan.executable, processPlan.args, { cwd: processPlan.cwd, env: processPlan.env, shell: false, ...(windows ? { windowsHide: true } : { detached: true }), stdio: ["pipe", "pipe", "pipe"] });
-    let finished = false, terminating = false, bytes = 0;
+    let finished = false, terminating = false, closed = false, cleanupError = false;
+    const counts = { stdout: 0, stderr: 0 };
+    let cause: ProcessStop["cause"];
     const limit = options.maxOutputBytes ?? 16_777_216, grace = options.terminationGraceMs ?? 500;
     const buffers = { stdout: "", stderr: "" }, decoders = { stdout: new StringDecoder("utf8"), stderr: new StringDecoder("utf8") };
     const protocol = connect && new TextDecoder("utf-8", { fatal: true });
@@ -64,20 +68,29 @@ export async function runStdioProcess(processPlan: ProcessPlan, options: Process
       if (windows) {
         // There is no graceful signal for a console tree. Windows reuses PIDs quickly,
         // so only a root that has not exited yet is addressed.
-        if (child.exitCode === null && child.signalCode === null && !killWindowsTree(child.pid)) result.error ??= "Could not terminate child process tree";
+        if (child.exitCode === null && child.signalCode === null && !killWindowsTree(child.pid)) {
+          cleanupError = true;
+          result.error ??= "Could not terminate child process tree";
+        }
         return;
       }
-      try { process.kill(-child.pid, signal); } catch (cause) { if ((cause as NodeJS.ErrnoException).code !== "ESRCH") result.error ??= "Could not signal child process group"; }
+      try { process.kill(-child.pid, signal); } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "ESRCH") {
+          cleanupError = true;
+          result.error ??= "Could not signal child process group";
+        }
+      }
     };
     let unregister = (): void => {};
     const line = (stream: "stdout" | "stderr", value: string): void => {
       // An interactive child must finish its frames before exiting. Never
       // discard trailing, unparsed stdout and accept a prior terminal event.
       if (connect && stream === "stdout" && live.signal.aborted && value.trim()) {
+        cause ??= "invalid_protocol";
         result.error ??= "Incomplete interactive agent stream";
         return;
       }
-      try { options.onLine?.(stream, value); } catch { result.error ??= "Process output consumer failed"; terminate(); }
+      try { options.onLine?.(stream, value); } catch { cause ??= "observer_failed"; result.error ??= "Process output consumer failed"; terminate(); }
     };
     const finish = (): void => {
       if (finished) return; finished = true; live.abort();
@@ -86,10 +99,18 @@ export async function runStdioProcess(processPlan: ProcessPlan, options: Process
       signalGroup("SIGKILL"); unregister();
       for (const stream of ["stdout", "stderr"] as const) {
         try { buffers[stream] += protocol && stream === "stdout" ? protocol.decode() : decoders[stream].end(); }
-        catch { result.error ??= "Invalid interactive agent encoding"; }
+        catch { cause ??= "invalid_protocol"; result.error ??= "Invalid interactive agent encoding"; }
         if (buffers[stream]) line(stream, buffers[stream]);
       }
       child.stdin.destroy(); child.stdout.destroy(); child.stderr.destroy();
+      const { signal, exitCode } = result;
+      // A grace timer is not a close event and a requested signal is not
+      // evidence of how (or even whether) the child exited.
+      const exit = signal ? "signal" : exitCode === null ? "unknown" : exitCode === 0 ? "zero" : "nonzero";
+      observe?.({ exit, exitCode, stdoutBytes: counts.stdout, stderrBytes: counts.stderr, limitBytes: limit,
+        cleanup: closed && !cleanupError && exit !== "unknown" ? "complete" : "unconfirmed",
+        cause: cleanupError ? "cleanup_failed" : cause ?? (exit === "signal" ? "process_signal" :
+          exit === "nonzero" ? "process_exit" : undefined) });
       resolve(result);
     };
     const terminate = (): void => {
@@ -100,34 +121,44 @@ export async function runStdioProcess(processPlan: ProcessPlan, options: Process
     const abort = (): void => { result.cancelled = true; result.error ??= "Run cancelled"; terminate(); };
     const timer = setTimeout(() => { result.timedOut = true; result.error ??= `Process timed out after ${options.timeoutMs} ms`; terminate(); }, Math.max(1, options.timeoutMs));
     const capture = (stream: "stdout" | "stderr", chunk: Buffer): void => {
-      const remaining = Math.max(0, limit - bytes); bytes += chunk.length;
+      const remaining = Math.max(0, limit - counts.stdout - counts.stderr);
+      counts[stream] += chunk.length;
       if (remaining) {
         const part = chunk.subarray(0, remaining);
         let value: string;
         try { value = protocol && stream === "stdout" ? protocol.decode(part, { stream: true }) : decoders[stream].write(part); }
-        catch { result.error ??= "Invalid interactive agent encoding"; terminate(); return; }
+        catch { cause ??= "invalid_protocol"; result.error ??= "Invalid interactive agent encoding"; terminate(); return; }
         if (!connect) result[stream] += value;
         buffers[stream] += value;
         let index: number;
         while ((index = buffers[stream].indexOf("\n")) >= 0) { const value = buffers[stream].slice(0, index).replace(/\r$/u, ""); buffers[stream] = buffers[stream].slice(index + 1); line(stream, value); }
       }
-      if (bytes > limit) { result.error ??= `Process output exceeded ${limit} bytes`; terminate(); }
+      if (counts.stdout + counts.stderr > limit) { cause ??= "output_limit"; result.error ??= `Process output exceeded ${limit} bytes`; terminate(); }
     };
     child.stdout.on("data", (chunk: Buffer) => capture("stdout", chunk)); child.stderr.on("data", (chunk: Buffer) => capture("stderr", chunk));
-    child.stdin.on("error", (cause: NodeJS.ErrnoException) => { if (cause.code !== "EPIPE" && cause.code !== "ERR_STREAM_DESTROYED") result.error ??= "Failed to write agent input"; });
+    child.stdin.on("error", (error: NodeJS.ErrnoException) => {
+      if (error.code !== "EPIPE" && error.code !== "ERR_STREAM_DESTROYED") {
+        cause ??= "transport_failed";
+        result.error ??= "Failed to write agent input";
+      }
+    });
     child.on("error", cause => { result.error ??= `Cannot start executable (${(cause as NodeJS.ErrnoException).code ?? "unknown"})`; finish(); });
     child.on("exit", (code, signal) => {
       result.exitCode = code; result.signal = signal; live.abort();
       // A descendant may keep the pipes open after its parent exits.
       signalGroup("SIGTERM"); if (!closeTimer) closeTimer = setTimeout(finish, grace + 500);
     });
-    child.on("close", (code, signal) => { result.exitCode = code; result.signal = signal; finish(); });
+    child.on("close", (code, signal) => { closed = true; result.exitCode = code; result.signal = signal; finish(); });
     if (child.pid) unregister = register(child.pid, () => signalGroup("SIGKILL"));
     options.signal?.addEventListener("abort", abort, { once: true });
     if (options.signal?.aborted) abort();
     if (!connect) child.stdin.end(processPlan.stdin);
     else if (!terminating && child.pid) {
-      const fail = () => { result.error ??= "Interactive agent protocol failed"; terminate(); };
+      const fail: StdioChannel["fail"] = reason => {
+        cause ??= reason ?? "invalid_protocol";
+        result.error ??= "Interactive agent protocol failed";
+        terminate();
+      };
       try {
         connect({
           signal: live.signal, fail,

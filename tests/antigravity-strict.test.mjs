@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
-import { existsSync } from 'node:fs';
+import { existsSync, writeFileSync } from 'node:fs';
 import { mkdir, mkdtemp, readFile, readdir, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { toolSessionTermination, validToolTermination } from 'js-agent-runtime';
 import test from 'node:test';
 import { createToolSession, plan, probe, run, runToolSession, sha256, strictToolCapabilities, toolArgumentsHash, ToolSessionError } from 'js-agent-runtime';
 
@@ -42,17 +43,100 @@ async function fixture(t) {
   };
   const steps = async () => (await readFile(join(root, 'steps'), 'utf8')).trim().split('\n');
   const effects = [], facts = [], deliveries = [];
-  const exercise = scenario => runToolSession({ ...request, prompt: scenario }, {
+  const exercise = (scenario, overrides = {}, execute = run) => runToolSession({ ...request, prompt: scenario, ...overrides }, {
     serverName: 'player', tools,
     handle(name, args, sessionId) {
       effects.push({ name, args, sessionId });
       return output;
     },
-    onReceipt: item => facts.push(item),
+    onReceipt(item) {
+      facts.push(item);
+      if (item.phase === 'link') writeFileSync(join(root, 'linked'), '');
+    },
     onDelivery: item => deliveries.push(item),
-  }, (execution, options) => run(execution, { ...options, env: { ACP_FAULT: scenario } }));
+  }, (execution, options) => execute(execution, { ...options, env: { ACP_FAULT: scenario } }));
   return { request, steps, effects, facts, deliveries, exercise };
 }
+
+for (const [scenario, cause, exit, initialized, terminal, outstanding] of [
+  ['after-echo', 'output_limit', 'signal', true, false, 0],
+  ['stdout-cap', 'output_limit', 'signal', true, false, 0],
+  ['transport-fault', 'transport_failed', 'signal', true, false, 0],
+  ['before-init', 'output_limit', 'signal', false, false, 0],
+  ['before-echo', 'output_limit', 'signal', true, false, 1],
+  ['before-permission', 'output_limit', 'signal', true, false, 1],
+  ['after-terminal', 'output_limit', 'signal', true, true, 0],
+  ['exit-code', 'process_exit', 'nonzero', false, false, 0],
+  ['exit-signal', 'process_signal', 'signal', false, false, 0],
+  ['early-zero', 'unknown', 'zero', false, false, 0],
+  ['protocol-fault', 'invalid_protocol', 'signal', true, false, 0],
+  ['provider-fault', 'provider_failed', 'signal', true, false, 0],
+]) test('strict runtime verifies termination at ' + scenario, posix, async t => {
+  const { request, exercise, facts, effects } = await fixture(t);
+  await assert.rejects(exercise(scenario, { maxOutputBytes: 8192 }), error => {
+    assert.equal(error.code, 'agent_failed');
+    const d = toolSessionTermination(error);
+    assert.ok(d);
+    assert.equal(d, error.termination);
+    assert.equal(Object.isFrozen(d), true);
+    assert.equal(validToolTermination(JSON.parse(JSON.stringify(d))), true);
+    assert.equal(toolSessionTermination({ ...error, termination: d }), undefined);
+    assert.equal(validToolTermination({ ...d, secret: 'private' }), false);
+    assert.equal(validToolTermination({ ...d, source: 'forged' }), false);
+    assert.equal(validToolTermination({ ...d, stdoutBytes: -1 }), false);
+    assert.equal(validToolTermination({ ...d, exit: 'zero', exitCode: 2 }), false);
+    assert.equal(validToolTermination({ ...d, terminal: true, outstanding: 1 }), false);
+    assert.equal(validToolTermination({ ...d, cause: 'output_limit', source: 'process', stdoutBytes: 8192, stderrBytes: 0 }), false);
+    assert.deepEqual(d, {
+      v: 1, cause, source: cause === 'unknown' ? 'unknown' : cause === 'invalid_protocol' ? 'protocol' :
+        cause === 'provider_failed' ? 'provider' : cause === 'transport_failed' ? 'transport' : 'process', exit,
+      exitCode: exit === 'nonzero' ? 7 : exit === 'zero' ? 0 : null,
+      initialized, terminal, outstanding, cleanup: 'complete', limitBytes: 8192,
+      stdoutBytes: d.stdoutBytes, stderrBytes: d.stderrBytes,
+    });
+    assert.ok(d.stdoutBytes > 0);
+    if (['stdout-cap', 'before-permission'].includes(scenario)) {
+      assert.equal(d.stderrBytes, 0);
+      assert.ok(d.stdoutBytes > d.limitBytes);
+    } else if (cause === 'output_limit') assert.equal(d.stderrBytes, 12288);
+    assert.doesNotMatch(JSON.stringify(d), /fixture|private|adjust|私/);
+    return true;
+  });
+  assert.equal(existsSync(request.stateDir), false);
+  assert.equal(effects.length, Number(initialized));
+  assert.deepEqual(facts.map(x => x.phase), !initialized ? [] : scenario === 'before-echo'
+    ? ['admitted', 'returned'] : ['admitted', 'returned', 'link']);
+});
+
+test('a failed cleanup action cannot be hidden by an earlier output limit', posix, async t => {
+  const { exercise } = await fixture(t);
+  const kill = process.kill.bind(process);
+  t.mock.method(process, 'kill', (pid, signal) => {
+    if (pid < 0 && signal === 'SIGTERM') {
+      kill(pid, signal);
+      throw Object.assign(new Error('sensitive diagnostic'), { code: 'EPERM' });
+    }
+    return kill(pid, signal);
+  });
+  await assert.rejects(exercise('after-echo', { maxOutputBytes: 8192 }), error => {
+    const d = toolSessionTermination(error);
+    assert.equal(d.cause, 'cleanup_failed');
+    assert.equal(d.cleanup, 'unconfirmed');
+    assert.ok(d.stdoutBytes + d.stderrBytes > d.limitBytes);
+    assert.equal(validToolTermination({ ...d, cleanup: 'complete' }), false);
+    return true;
+  });
+});
+
+test('a copied run result loses termination provenance', posix, async t => {
+  const { exercise } = await fixture(t);
+  await assert.rejects(exercise('after-echo', { maxOutputBytes: 8192 },
+    async (...args) => ({ ...await run(...args) })), error => {
+    assert.equal(error.code, 'agent_failed');
+    assert.equal(toolSessionTermination(error), undefined);
+    return true;
+  });
+});
 
 test('strict ACP checks the reviewed CLI and its login without a model request', posix, async t => {
   const { request, steps } = await fixture(t);

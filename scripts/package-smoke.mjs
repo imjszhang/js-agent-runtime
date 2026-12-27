@@ -17,11 +17,14 @@ try {
   writeFileSync(join(temp, 'smoke.mjs'), `
 import assert from 'node:assert/strict';
 import { readFileSync, existsSync } from 'node:fs';
+import { toolSessionTermination, validToolTermination } from 'js-agent-runtime';
 import { targets } from './node_modules/js-agent-runtime/examples/inventory/simulator.mjs';
 import { plan, probe, run, listAdapters, RUNTIME_VERSION, strictToolCapabilities,
   createToolSession, runToolSession, openToolEndpoint, validToolDetail, validToolTrace, toolArgumentsHash, ToolSessionError } from 'js-agent-runtime';
 assert.equal(RUNTIME_VERSION, ${JSON.stringify(JSON.parse(readFileSync('package.json', 'utf8')).version)});
 for (const fn of [plan, probe, run, listAdapters, runToolSession, openToolEndpoint, validToolDetail, validToolTrace]) assert.equal(typeof fn, 'function');
+assert.equal(toolSessionTermination(new ToolSessionError('agent_failed')), undefined);
+assert.equal(validToolTermination({ cause: 'output_limit' }), false);
 assert.deepEqual(listAdapters().map(adapter => adapter.id).sort(), ['antigravity', 'claude-code', 'codex', 'cursor-agent', 'deepseek-harness', 'opencode', 'pi']);
 assert.ok(JSON.parse(readFileSync(new URL(import.meta.resolve('js-agent-runtime/schema')), 'utf8')));
 const acp = plan({
@@ -70,6 +73,11 @@ export function localImages(request: RunRequest, command: string) {
   return run(plan({...request, stdioMcpServers: [{name:'images',enabledTools}]}), {
     trustedStdioMcp: {images: {command,args:[],enabledTools}}
   });
+}
+import { toolSessionTermination, validToolTermination, type ToolTermination } from 'js-agent-runtime';
+export function termination(error: unknown): ToolTermination | undefined {
+  const d = toolSessionTermination(error);
+  return validToolTermination(d) ? d : undefined;
 }
 export async function inventory(request: RunRequest) {
   const { runId, workspace, timeoutMs, prompt, target } = request;

@@ -220,6 +220,16 @@ Supply a fresh workspace, a read-only target with native login and a fixed model
 
 For a custom integration use `openToolEndpoint` for transport alone or `createToolSession(plan, options)` with your own transport. The endpoint binds IPv4 loopback, serializes calls and limits requests to 1 MiB by default. Set `maxBodyBytes` and `integersOnly` for stricter input policies. For the low-level session, plan with `strictTools: true` and one explicit loopback server. Pass `session.event` and `session.signal` to `run`. Capture `session.capture()` after authentication at headers, then call `session.invoke(ticket, name, args, rpcId, handle)` and send the JSON result as one text block. Call `session.reject()` on invalid authenticated operations, check `session.finish(result)` and always close both resources. Compact v1 events remain supported. Set `requireRunIdentity: true` to require run IDs, result plan hash and a native terminal event, as the high-level API does.
 
+#### Inspecting a failed tool run
+
+On a rejected `runToolSession`, use `toolSessionTermination(error)` to read the optional frozen `ToolTermination` also available as `error.termination` on a runtime-issued `ToolSessionError`. The helper requires the same observed failure, process result and session. Missing evidence, including copied errors or results, returns `undefined`. Use `validToolTermination(value)` to check the closed v1 shape of stored JSON. This check cannot authenticate a record.
+
+- `source` and `cause` distinguish a measured process output limit from an exit, signal, protocol, transport, provider or runtime failure. Unknown causes stay unknown. Text from the provider or stderr cannot establish a cause.
+- `stdoutBytes` and `stderrBytes` count raw bytes received from the agent process, including discarded overflow. They exclude login probes and MCP traffic on separate channels. `output_limit` requires a combined count strictly above `limitBytes`. The actual `exit` and nullable `exitCode` are separate from the reason for stopping.
+- `initialized` and `terminal` describe verified native session events. `outstanding` counts observed calls still awaiting confirmation or independent recovery, including pending notices and ACP declarations awaiting permission. `cleanup` describes observed process close and runtime cleanup after endpoint shutdown. A forced close deadline alone leaves cleanup unconfirmed.
+
+These fields contain no tool inputs or log text. They cannot establish application effects or authorize a retry. Keep receipts independently and verify application state.
+
 #### Optional recovery within one live run
 
 For recovery, prefer `runToolSession`. With a custom transport, pass the same live session’s `signal` and unwrapped `event` as `signal` and `onEvent` to `run` exactly once for that plan. An unbound, mismatched or reused pair is rejected before startup. Your trusted endpoint must route every call through that session’s `invoke`.

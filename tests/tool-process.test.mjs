@@ -5,7 +5,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpath
 import { connect } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { runToolSession } from 'js-agent-runtime';
+import { runToolSession, toolSessionTermination } from 'js-agent-runtime';
 
 // Only the provider CLI is simulated. The runtime must launch the executable,
 // parse its stdout, and supply a working stdio bridge with a private credential.
@@ -79,6 +79,15 @@ try {
   const { content } = await rpc('tools/call', 3, { name: 'adjust', arguments: input });
   assert.deepEqual(JSON.parse(content[0].text), { quantity: 8 });
   emit({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'change', content }] } });
+  if (existsSync(fixture('oversize'))) {
+    while (!existsSync(fixture('linked'))) await delay(5);
+    process.once('SIGTERM', async () => {
+      await closed; // Reap the bridge before terminating this process group.
+      process.kill(process.pid, 'SIGTERM');
+    });
+    process.stderr.write('x'.repeat(4096));
+    await new Promise(() => {});
+  }
   emit({ type: 'result', subtype: 'success', result: 'Done', is_error: false });
 } finally {
   bridge.stdin.end();
@@ -87,7 +96,9 @@ try {
 }
 `;
 
-test('runToolSession launches a CLI subprocess and the configured MCP bridge, then releases both',
+for (const oversized of [false, true]) test(oversized
+  ? 'stream-json tool sessions also report a verified process output limit'
+  : 'runToolSession launches a CLI subprocess and the configured MCP bridge, then releases both',
   { skip: process.platform === 'win32' && 'Claude MCP requires POSIX', timeout: 20_000 }, async t => {
     const root = realpathSync(mkdtempSync(join(tmpdir(), 'tool-process-')));
     t.after(() => rmSync(root, { recursive: true, force: true }));
@@ -98,7 +109,9 @@ test('runToolSession launches a CLI subprocess and the configured MCP bridge, th
     writeFileSync(executable, cli, { mode: 0o700 });
 
     const calls = [], phases = [];
-    const result = await runToolSession({
+    if (oversized) writeFileSync(join(root, 'oversize'), '');
+    const task = runToolSession({
+      ...(oversized && { maxOutputBytes: 2048 }),
       runId: 'tool-process', workspace, stateDir, timeoutMs: 10_000, prompt: 'Remove two units.',
       target: {
         name: 'offline', harness: { adapter: 'claude-code', permission: 'read-only', executable },
@@ -111,16 +124,29 @@ test('runToolSession launches a CLI subprocess and the configured MCP bridge, th
         calls.push({ name, args, sessionId });
         return { quantity: 10 + args.delta };
       },
-      onReceipt: receipt => phases.push(receipt.phase),
+      onReceipt(receipt) {
+        phases.push(receipt.phase);
+        if (receipt.phase === 'link') writeFileSync(join(root, 'linked'), '');
+      },
       onTrace(point) {
         if (point.phase === 'started') writeFileSync(join(root, 'announced'), '');
       },
     });
 
-    assert.deepEqual(result, { sessionId: 'test-session', names: ['adjust'] });
+    if (oversized) await assert.rejects(task, error => {
+      const d = toolSessionTermination(error);
+      assert.equal(d.cause, 'output_limit');
+      assert.equal(d.initialized, true);
+      assert.equal(d.outstanding, 0);
+      assert.equal(d.terminal, false);
+      assert.equal(d.cleanup, 'complete');
+      assert.equal(d.stderrBytes, 4096);
+      return true;
+    });
+    else assert.deepEqual(await task, { sessionId: 'test-session', names: ['adjust'] });
     assert.deepEqual(calls, [{ name: 'adjust', args: { delta: -2 }, sessionId: 'test-session' }]);
     assert.deepEqual(phases, ['admitted', 'returned', 'link']);
-    assert.equal(readFileSync(join(root, 'steps'), 'utf8'), 'version\nlogin\nbridge closed\n');
+    if (!oversized) assert.equal(readFileSync(join(root, 'steps'), 'utf8'), 'version\nlogin\nbridge closed\n');
     assert.equal(existsSync(stateDir), false);
     assert.deepEqual(readdirSync(claudeConfigDir), []);
     assert.deepEqual(readdirSync(workspace), []);

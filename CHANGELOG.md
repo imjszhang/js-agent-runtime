@@ -4,6 +4,7 @@ Changes are recorded by package version. Version numbers follow Semantic Version
 during 0.x development, breaking changes increment the minor version.
 
 ## [Unreleased]
+- Expose bounded process and tool state on verified strict session failures, with separate checks for a live error and a stored record.
 
 - Report first-call progress on strict tool session errors. Attach bounded Antigravity ACP rejection facts for failed declarations, permissions and updates without copying private payloads or changing tool authorization.
 

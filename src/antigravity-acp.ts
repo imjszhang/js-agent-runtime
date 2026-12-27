@@ -97,11 +97,18 @@ export class AntigravityAcp implements OutputParser {
     this.stage = method;
     this.channel.send({ jsonrpc: "2.0", id: ++this.id, method, params });
   }
-  private fail(detail: string) {
+  // A declaration precedes the projected native start and may still be
+  // awaiting permission at shutdown. Count it exactly once.
+  get unprojectedCalls() {
+    let n = 0;
+    for (const call of this.calls.values()) if (call.stage === "new") n++;
+    return n;
+  }
+  private fail(detail: string, reason?: "transport_failed" | "provider_failed") {
     if (this.result.failed || this.channel.signal.aborted) return;
     this.result.failed = true;
     this.result.error = "Antigravity ACP: " + detail;
-    this.channel.fail();
+    this.channel.fail(reason);
   }
   private revoke() {
     this.cleanup ??= Promise.all(this.bridges.map(b => b.close())).then(() => {});
@@ -118,7 +125,7 @@ export class AntigravityAcp implements OutputParser {
     this.socketDir = mkdtempSync("/tmp/js-acp-");
     const add = (name: string, tools: string[] | undefined, client: McpHttpBridge | LocalMcpClient) => {
       this.bridges.push(new AcpMcp(name, client, tools, (tool, args) => this.admit(name, tool, args),
-        () => this.fail("MCP transport or authorization failed"), this.request.maxOutputBytes ?? 16_777_216));
+        () => this.fail("MCP transport or authorization failed", "transport_failed"), this.request.maxOutputBytes ?? 16_777_216));
     };
     for (const [i, server] of (this.request.mcpServers ?? []).entries()) {
       add(server.name, server.enabledTools, new McpHttpBridge(server, tokens[i]!, directMcp));
@@ -126,7 +133,7 @@ export class AntigravityAcp implements OutputParser {
     for (const [i, binding] of bindings.entries()) {
       const cwd = path.join(stateDir, "stdio-" + i);
       mkdirSync(cwd, { mode: 0o700 });
-      add(binding.name, binding.enabledTools, new LocalMcpClient(binding, cwd, this.request, () => this.fail("Local MCP service exited")));
+      add(binding.name, binding.enabledTools, new LocalMcpClient(binding, cwd, this.request, () => this.fail("Local MCP service exited", "transport_failed")));
     }
     const servers = await Promise.all(this.bridges.map((b, i) => b.open(path.join(this.socketDir!, String(i)))));
     if (this.channel.signal.aborted) return;
@@ -283,7 +290,7 @@ export class AntigravityAcp implements OutputParser {
           row(result.agentInfo) && result.agentInfo.name === "Antigravity ACP Server" &&
           result.agentInfo.version === ANTIGRAVITY_STRICT_VERSION, "Unreviewed ACP server");
         this.stage = "opening";
-        void this.open().catch(() => this.fail("MCP startup or tool discovery failed"));
+        void this.open().catch(() => this.fail("MCP startup or tool discovery failed", "transport_failed"));
         break;
       }
       case "session/new": {
@@ -339,7 +346,7 @@ export class AntigravityAcp implements OutputParser {
           return [];
         }
         requireFrame(value.id === this.id && !("params" in value), "Mismatched response");
-        if ("error" in value) this.fail("RPC failed during " + this.stage);
+        if ("error" in value) this.fail("RPC failed during " + this.stage, "provider_failed");
         else this.response(value.result);
       } else {
         const params = value.params;
