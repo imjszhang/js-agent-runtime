@@ -1,3 +1,4 @@
+import { antigravityStrict } from "./antigravity-tools.js";
 import path from "node:path";
 import { homedir } from "node:os";
 import { createAntigravityParser } from "./antigravity-parser.js";
@@ -45,6 +46,8 @@ const useAcp = (r: RunRequest) => !!(r.mcpServers?.length || r.stdioMcpServers?.
 
 function planAcp(request: RunRequest, stateDir: string): AdapterPlan {
   validateAcp(request.target);
+  if (request.strictTools && (request.stdioMcpServers?.length || process.platform === "win32"))
+    throw new Error("Strict Antigravity requires one POSIX loopback server");
   const home = path.join(stateDir, "home");
   // No ambient registration, extra credits, blanket approvals or model fallback.
   const config = {
@@ -57,7 +60,10 @@ function planAcp(request: RunRequest, stateDir: string): AdapterPlan {
     process: {
       executable: request.target.harness.executable, cwd: request.workspace, stdin: request.prompt,
       args: ["acp", "--sandbox", "--include-default-customizations=false", "--disable-telemetry"],
-      env: { HOME: home, USERPROFILE: home, TMPDIR: home + path.sep, NO_COLOR: "1", GIT_CEILING_DIRECTORIES: request.workspace },
+      // Also inherited by the isolated login check. A temporary HOME has no
+      // default macOS keychain in which to save a refreshed Google login.
+      env: { HOME: home, USERPROFILE: home, TMPDIR: home + path.sep, NO_COLOR: "1",
+        GIT_CEILING_DIRECTORIES: request.workspace, AGY_CLI_FORCE_FILE_TOKEN_STORAGE: "true" },
     },
   };
 }
@@ -89,8 +95,8 @@ export function planAntigravity(request: RunRequest, stateDir: string): AdapterP
 }
 
 export const antigravityAdapter: Adapter = {
-  id: "antigravity", version: "2", validate: target => { validateBackend(target); },
-  mcp: { validate: validateAcp },
+  id: "antigravity", version: "3", validate: target => { validateBackend(target); },
+  mcp: { validate: validateAcp, strict: antigravityStrict },
   plan: (request, context) => planAntigravity(request, context.stateDir),
   createParser: request => request && useAcp(request) ? new AntigravityAcp(request) : createAntigravityParser(request),
   probeArgs: ["--version"],

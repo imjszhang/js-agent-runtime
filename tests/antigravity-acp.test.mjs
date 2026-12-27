@@ -20,10 +20,12 @@ test('ACP is opt-in, keeps the old print route, and does not grant strict tool s
   assert.deepEqual(print.process,empty.process);
   assert.deepEqual(print.files,empty.files);
   assert.ok(print.process.args.includes('--print'));
+  assert.equal(print.process.env.AGY_CLI_FORCE_FILE_TOKEN_STORAGE,undefined);
   for (const servers of [{mcpServers:[remote]},{stdioMcpServers:[grant]}]) {
     const request = {...input,...servers}, execution = plan(request);
     assert.deepEqual(plan(request),execution);
-    assert.equal(execution.adapter.version,'2');
+    assert.equal(execution.adapter.version,'3');
+    assert.equal(execution.process.env.AGY_CLI_FORCE_FILE_TOKEN_STORAGE,'true');
     assert.equal(execution.process.args[0],'acp');
     assert.ok(!execution.process.args.includes(input.prompt));
     assert.equal(execution.process.stdin,input.prompt);
@@ -53,12 +55,16 @@ async function fixture(t) {
   t.after(async()=>{process.env.HOME=old; await rm(dir,{recursive:true,force:true});});
   const workspace=join(dir,'workspace'), executable=join(dir,'test.mjs'), log=join(dir,'local.audit'), audit=join(dir,'audit');
   await mkdir(workspace);
+  const login=join(process.env.HOME,'.gemini','antigravity-cli');
+  await mkdir(login,{recursive:true,mode:0o700});
+  await writeFile(join(login,'antigravity-oauth-token'),'fixture-only',{mode:0o600});
   await writeFile(executable,await readFile(new URL('./support/agy-acp.mjs',import.meta.url)),{mode:0o700});
   const request = {...input,workspace,target:{...target,harness:{...target.harness,executable}},stdioMcpServers:[grant],stateDir:join(dir,'state')};
   const events=[];
   const runtime = {trustedStdioMcp:{local_work:{command:process.execPath,args:[executable,'local',log],enabledTools:['view','read']}},
     runDir:join(dir,'logs'),env:{ACP_AUDIT:audit},onEvent:event=>events.push(event)};
   async function check() {
+    assert.equal(await readFile(join(login,'antigravity-oauth-token'),'utf8'),'fixture-only');
     assert.equal(existsSync(request.stateDir),false);
     const local = existsSync(log)?await readFile(log,'utf8'):'';
     if(local) assert.throws(()=>process.kill(Number(/pid (\d+)/.exec(local)[1]),0),{code:'ESRCH'});
@@ -66,7 +72,7 @@ async function fixture(t) {
     for(const item of rows) if(item.socket) assert.equal(existsSync(item.socket),false);
     if (existsSync(runtime.runDir)) for(const file of await readdir(runtime.runDir)) {
       const data=await readFile(join(runtime.runDir,file),'utf8');
-      assert.doesNotMatch(data,/fixture-http-credential|private-fixture-metadata|local\.audit|iVBORw0KGgo=/);
+      assert.doesNotMatch(data,/fixture-http-credential|private-fixture-metadata|fixture-only|fixture-refreshed|local\.audit|iVBORw0KGgo=/);
       if(file.endsWith('.log')) assert.equal(data,'');
     }
     return {local,rows};

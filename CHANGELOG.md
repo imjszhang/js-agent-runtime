@@ -5,6 +5,10 @@ during 0.x development, breaking changes increment the minor version.
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-12-27
+
+- Add strict v1 for Antigravity on POSIX with agy 1.6.4, read-only Google login, `gemini-helium-medium` and a single loopback HTTP MCP server. Verify model selection, session identity, tool calls, results and independent recovery evidence.
+- Antigravity adapter v3 requests file-based OAuth storage in isolated ACP sessions and their login checks. A private cached login file is required. Refreshes stay in a disposable copy, preventing writes through to the source and avoiding macOS login keychain creation during token refresh. Regenerate older Antigravity plans. Print mode keeps its existing login behavior.
 - Add opt-in `recover_notice` for one independently verified, same-session read of a result and a declined request when both native echoes are missing. Record late notice echoes separately and keep the original deadline.
 - Add opt-in `toolRecovery.onPending: "request_read"` for strict sessions. A blocked successor can receive a verified non-execution notice so the agent can request the original result without repeating a callback.
 - Distinguish explicit local MCP cancellation, bridge closure, disconnection, concurrency and invalid requests in bounded diagnostics.
