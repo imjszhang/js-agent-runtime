@@ -216,6 +216,7 @@ const { sessionId, names } = await runToolSession(
 - `onReceipt` 在执行前收到 `admitted`，回复前收到 `returned`，原生完成匹配后收到 `link`。`onExpired` 独立接收 `{ phase: 'expired', nativeIdHash, returnedMs, ms, traceN }`，无需订阅诊断。持久化必须同步完成。抛错或返回 Promise 等待处理对象会停止会话。
 - 本机返回后最多允许下一条已声明的请求等待，核实前一条原生完成后才能执行。`completionTimeoutMs` 默认 15000，范围 1 至 120000 毫秒。从本机返回时刻起算，重放不延时。冲突、到期或取消会关闭入口并等待已准入的回调结束。Runtime 不重试或回滚业务动作。
 - `validToolDetail` 与 `validToolTrace` 校验 v1 诊断类别、摘要和相对时间。错误仅附最近 24 条，完整轨迹用第二参数 `true` 并从 1 开始。诊断不能授权重放或恢复，敏感请求勿记录原始事件。
+- 严格会话失败时，可选的 `ToolSessionError.toolFailure.firstCall` 单独记录第一个业务调用的进度，不受最近 24 条轨迹的限制。取值包括 `unobserved`（未接收有效开始事件）、`announced`、`rpc`（含未通过匹配的请求）、`admitted`、`returned`、`linked`、`recovered`（取回已获独立确认）。首次确认后仍可能发生后续错误。核验须保留原回执和投递记录。
 
 需要自定义接入时，可单独用 `openToolEndpoint` 处理传输，也可用 `createToolSession(plan, options)` 对接自有服务。端点仅绑定 IPv4 回环地址，串行处理调用，请求体上限默认 1 MiB。可设置 `maxBodyBytes` 和 `integersOnly`。底层会话要求计划显式声明 `strictTools: true` 和一个本机服务。将 `session.event` 和 `session.signal` 传给 `run`，在请求头鉴权后、读取正文前获取 `session.capture()`，验证协议后调用 `session.invoke(ticket, name, args, rpcId, handle)`，将结果原样序列化为一个文本块。已鉴权的操作违规时调用 `session.reject()`，结束时校验 `session.finish(result)` 并始终关闭两个资源。兼容 v1 精简事件。设置 `requireRunIdentity: true` 可与高层接口一样强制核对运行编号、结果计划摘要和原生结束事件。
 
@@ -400,6 +401,8 @@ Windows 垫片源码位于 `src/cursor-shell-win.cs`；在 Windows 上使用 `np
 严格 v1 仅允许 POSIX 上的只读 Google 登录、CLI 1.6.4、模型 `gemini-helium-medium` 和单个回环 HTTP 服务，不能附加 stdio。原生会话须核实模型系列、思考档和工作目录。逐条校验原始参数、原文和展示文本，结果取回须另有独立原生确认。大回包可能转为文件链接，此时拒绝确认，禁止读文件，建议业务端分页。
 
 ACP 新工具声明未通过身份或目录检查时，运行时先撤销会话，再发出一条代码为 `acp_tool_rejected` 的 `diagnostic` 事件。`titleValid` 表示标题格式是否匹配。`catalog` 分为标题格式不符而未核验（`unchecked`）、工具已获授权但所属服务尚未向客户端列出（`unlisted`）、授权目录外（`outside`）和已列出且匹配（`match`）。`duplicateId` 和 `priorStage` 记录编号是否重复及此前阶段，新编号的阶段为空。`outstanding` 统计此前尚未收到完成状态的声明，包括等待许可的声明。诊断不含原始编号与工具输入，不能据此授权、重试或推算用量。
+
+严格模式下，被拒的工具帧可附带限值的 `context`。身份或目录拒绝保留原事件字段，其他声明、许可或更新帧校验失败使用 `acp_tool_invalid`。紧随诊断且属于同一次运行的 ACP 失败可通过 `toolFailure.rejection` 读取该摘要。它分别记录阶段、来源类别、标题格式、服务与目录匹配情况、两份参数封装是否一致，以及与已有声明是否一致。证据缺失保留未知。摘要不复制标题、名称、编号、参数或服务报错。任何一项匹配都不能替代完整的授权检查。
 
 适配器 v3 在 `mcpServers` 或 `stdioMcpServers` 非空时运行 `agy acp`。旧版 Antigravity 计划需要重新生成。此路径需要 POSIX、可信的 CLI、`agy-login` 和该账号可用的完整模型 ID。暂存工作区根目录不能有 `.agents`、`.agent` 或 `.gemini`。若传入 `reasoningEffort`，它必须与模型后缀一致。ACP 路径不支持 API Key、`bypass`、项目上下文。两种沙箱权限都在会话设置中禁用原生命令、文件和网页访问，调用方应按任务要求单独授权 MCP 工具。
 

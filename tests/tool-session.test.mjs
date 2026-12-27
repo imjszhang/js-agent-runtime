@@ -245,3 +245,26 @@ test('failed persistence cannot release the next callback or turn a result into 
     assert.equal(s.signal.aborted,true);
   }
 });
+
+for(const adapter of adapters){
+  test(adapter+' retains first-call progress independently of later events',async()=>{
+    for (const state of ['unobserved','announced','rpc','admitted','returned','linked']) {
+      const {s,send,invoke,receipts}=setup(adapter);
+      const stop=()=>s.event({type:'failed',data:{error:'agent failure'}});
+      if(state!=='unobserved')send('first');
+      if(state==='rpc')await assert.rejects(invoke(1,()=>assert.fail(),s.capture(),{wrong:1}));
+      if(state==='admitted')await assert.rejects(invoke(1,()=>{stop();return output;}));
+      if(state==='returned'||state==='linked')await invoke();
+      if(state==='linked'){
+        send('first',output);
+        for(let i=0;i<32;i++)send('first',output);
+        send('second');
+        await invoke(2);
+      }
+      stop();
+      assert.deepEqual(s.error.toolFailure,{firstCall:state});
+      if(state==='linked')assert.equal(s.error.diagnostic.trace.length,24);
+      if(['unobserved','announced','rpc'].includes(state))assert.equal(receipts.length,0);
+    }
+  });
+}
