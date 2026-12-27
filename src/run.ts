@@ -93,19 +93,21 @@ export async function run(input: ExecutionPlan, options: RunOptions = {}): Promi
       await newDirectory(execution.stateDir); ownedState = true;
       const processEnv = withMcpNoProxy(request, { ...baseEnvironment(), ...env, ...execution.process.env });
       await prepareStateDirectories(processEnv, execution.stateDir);
-      if (acp) await prepareAcpHome(processEnv.HOME!, workspace);
       if (adapter.id === "cursor-agent") await assertCursorWorkspace(request.workspace);
       if (builtInIds.has(adapter.id)) {
         const metadataDir = path.join(execution.stateDir, "metadata");
         await mkdir(metadataDir, { mode: 0o700 });
+        let checkedAcpHome: string | undefined;
         const invokeMetadata = async (kind: "version" | "login") => {
           const remaining = request.timeoutMs - (Date.now() - started);
           if (remaining <= 0) { metadataTimedOut = true; throw new Error("Task deadline exceeded during CLI checks"); }
           const command = metadataProcess(execution, metadataDir, kind);
           const metadataEnv = { ...baseEnvironment(), ...env, ...command.env };
           await prepareStateDirectories(metadataEnv, execution.stateDir);
-          if (kind === "login" && request.strictTools && backend.auth === "agy-login")
-            await prepareAcpHome(metadataEnv.HOME!, workspace);
+          if (kind === "login" && acp) {
+            checkedAcpHome = metadataEnv.HOME!;
+            await prepareAcpHome(checkedAcpHome, workspace);
+          }
           const response = await runProcess({ ...command, env: metadataEnv }, {
             signal: controller.signal, timeoutMs: remaining, maxOutputBytes: 32_768,
             terminationGraceMs: request.terminationGraceMs ?? 500,
@@ -125,6 +127,12 @@ export async function run(input: ExecutionPlan, options: RunOptions = {}): Promi
             ["chatgpt", "claude-subscription", "cursor-login"].includes(backend.auth) || (backend.auth === "pi-config" && backend.model !== "configured")) {
           const verdict = loginVerdict(execution, await invokeMetadata("login"));
           if (!verdict.passed) throw new Error(verdict.message);
+        }
+        if (acp) {
+          // Carry forward the verified login, including any refresh during
+          // --status. Never reselect an account from the user's HOME here.
+          await prepareAcpHome(processEnv.HOME!, workspace, checkedAcpHome);
+          if (checkedAcpHome) await rm(checkedAcpHome, { recursive: true, force: true });
         }
       }
       for (const credential of [...(execution.credential ? [execution.credential] : []), ...(execution.mcpCredentials ?? [])]) {

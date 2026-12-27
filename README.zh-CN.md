@@ -309,7 +309,7 @@ Codex 测试模拟登录和 Responses 服务，检查实际工具清单，并将
 
 [Agent 概览](#支持的-agent)列出了支持的认证方式和示例。以下说明协议、权限和版本要求。
 
-API 后端字段包括 `auth`、`provider`、`model`、`protocol`、`baseURL` 和 `apiKeyEnv`；`reasoningEffort` 支持 Codex 的现有取值、Claude Code API 的 `low`、`high`、`max`（通过 `--effort` 传入），以及 Pi 的 `none`、`minimal`、`low`、`medium`、`high`、`xhigh`、`max`（映射为 `--thinking`，其中 `none` → `off`）。Claude 原生模式、DeepSeek、OpenCode 和 Cursor 均不支持该字段。Antigravity 使用自己的后端，接受 `low`、`medium`、`high`、`xhigh` 或 `max`。原生后端不能包含 API 服务商字段。Claude 原生默认认证命名空间保留真实用户 HOME；显式设置 `claudeConfigDir` 会选择该 CLI 命名空间，包括对应 Keychain 行为。凭据始终由原生 CLI 管理，本库不读取认证文件内容。认证目录环境变量不会隐式继承，需通过对应后端字段显式提供。Claude 订阅执行要求 CLI 2.1.296 或更新版本，且登录元数据匹配 `claude.ai`／第一方服务。默认命名空间使用受保护的 macOS shell 包装程序，阻止通过绝对路径读取用户启动文件；其他平台需要显式指定 `claudeConfigDir`。Claude 订阅和 ChatGPT 的费用保持为 `null`；原生 token 价格估算不等于订阅账单。
+API 后端字段包括 `auth`、`provider`、`model`、`protocol`、`baseURL` 和 `apiKeyEnv`；`reasoningEffort` 支持 Codex 的现有取值、Claude Code API 的 `low`、`high`、`max`（通过 `--effort` 传入），以及 Pi 的 `none`、`minimal`、`low`、`medium`、`high`、`xhigh`、`max`（映射为 `--thinking`，其中 `none` → `off`）。Claude 原生模式、DeepSeek、OpenCode 和 Cursor 均不支持该字段。Antigravity 使用自己的后端，接受 `low`、`medium`、`high`、`xhigh` 或 `max`。原生后端不能包含 API 服务商字段。Claude 原生默认认证命名空间保留真实用户 HOME；显式设置 `claudeConfigDir` 会选择该 CLI 命名空间，包括对应 Keychain 行为。凭据由原生 CLI 管理。运行库不解析原生登录文件，Antigravity ACP 使用下文所述的私有副本。认证目录环境变量不会隐式继承，需通过对应后端字段显式提供。Claude 订阅执行要求 CLI 2.1.296 或更新版本，且登录元数据匹配 `claude.ai`／第一方服务。默认命名空间使用受保护的 macOS shell 包装程序，阻止通过绝对路径读取用户启动文件；其他平台需要显式指定 `claudeConfigDir`。Claude 订阅和 ChatGPT 的费用保持为 `null`；原生 token 价格估算不等于订阅账单。
 
 `claude-config` 会有意允许 Claude Code 加载已有的**用户设置**，包括认证和端点配置。默认使用 `--setting-sources user`，保留真实 HOME（自定义 `claudeConfigDir` 时同样如此），且不覆盖 API 凭据或端点。它不会检查、复制、计算哈希或序列化用户设置。`model: 'configured'` 是此认证模式的保留值：省略 `--model`，让 CLI 使用已配置／默认模型；也可以显式指定模型字符串。执行结果中的 `responseModel` 记录原生 init/response 事件报告的模型，规划阶段无法确定。用户设置仍是由 CLI 管理的实时输入，不会被计划哈希冻结。
 
@@ -401,7 +401,13 @@ Windows 垫片源码位于 `src/cursor-shell-win.cs`；在 Windows 上使用 `np
 
 ACP 新工具声明未通过身份或目录检查时，运行时先撤销会话，再发出一条代码为 `acp_tool_rejected` 的 `diagnostic` 事件。`titleValid` 表示标题格式是否匹配。`catalog` 分为标题格式不符而未核验（`unchecked`）、工具已获授权但所属服务尚未向客户端列出（`unlisted`）、授权目录外（`outside`）和已列出且匹配（`match`）。`duplicateId` 和 `priorStage` 记录编号是否重复及此前阶段，新编号的阶段为空。`outstanding` 统计此前尚未收到完成状态的声明，包括等待许可的声明。诊断不含原始编号与工具输入，不能据此授权、重试或推算用量。
 
-适配器 v2 在 `mcpServers` 或 `stdioMcpServers` 非空时运行 `agy acp`。请重新生成 v1 计划。此路径需要 POSIX、可信的 CLI、`agy-login` 和该账号可用的完整模型 ID。暂存工作区根目录不能有 `.agents`、`.agent` 或 `.gemini`。若传入 `reasoningEffort`，它必须与模型后缀一致。ACP 路径不支持 API Key、`bypass`、项目上下文。两种沙箱权限都在会话设置中禁用原生命令、文件和网页访问，调用方应按任务要求单独授权 MCP 工具。
+适配器 v3 在 `mcpServers` 或 `stdioMcpServers` 非空时运行 `agy acp`。旧版 Antigravity 计划需要重新生成。此路径需要 POSIX、可信的 CLI、`agy-login` 和该账号可用的完整模型 ID。暂存工作区根目录不能有 `.agents`、`.agent` 或 `.gemini`。若传入 `reasoningEffort`，它必须与模型后缀一致。ACP 路径不支持 API Key、`bypass`、项目上下文。两种沙箱权限都在会话设置中禁用原生命令、文件和网页访问，调用方应按任务要求单独授权 MCP 工具。
+
+**ACP 登录存储**。运行库仅为 ACP 子进程和相关元数据检查设置 `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=true`。OAuth 令牌刷新只写入临时主目录，避免因缺少默认 macOS 钥匙串而请求创建。此开关已在 agy 1.6.4 上核验，升级后需要复测。插件等其他功能仍可能查询钥匙串。
+
+后台任务需要宿主进程的 `~/.gemini/antigravity-cli/antigravity-oauth-token` 中已有文件登录。若登录只存在于钥匙串，可在独立的工作账户主目录中交互执行 `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=true agy login`，再用同一主目录启动后台宿主。登录目录须在工作区之外。文件不存在、为空、带链接或开放给其他用户时，启动会在解析工具凭据前停止。运行库不会从钥匙串导出登录凭据。
+
+每个会话使用独立副本，文件权限为 `0600`，目录权限为 `0700`。严格模式沿用 `agy login --status` 核验过的副本，包括检查期间的刷新结果。副本随临时状态清理，刷新结果不会写回宿主。源登录过期或撤销后需单独更新。
 
 HTTP 服务沿用[现有请求格式](#显式-mcp-服务)。本地 stdio 服务可参考[请求示例](examples/antigravity-mcp.json)。宿主只在 `run()` 时将名称绑定到可信程序。
 
@@ -426,7 +432,7 @@ const result = await run(execution, {
 
 - 可执行文件和参数由可信宿主代码提供。使用绝对路径，参数中不要带密钥。计划哈希覆盖授权清单，无法验证宿主绑定的程序内容。本地服务拥有宿主权限，在独立目录中以精简环境运行，不继承 Agent 凭据。服务自身负责限制文件、网络和参数。
 - 本地工具清单必须非空且在宿主授权范围内。HTTP 和 stdio 服务合计最多 16 个。审批标题只标明工具名，因此同一会话内服务名不可重复，可见工具名也须跨服务唯一。对参数较多的工具，建议在提示词里写清必填字段。
-- 运行库只将已有的原生登录文件链接到临时主目录，关闭默认自定义项和额外点数，为每个服务建立独立的 stdio 通道。HTTP 令牌和本地启动命令均留在宿主侧。每次调用都需单次授权，并与实际 MCP 调用匹配。工具结果保留原生图片等内容块。正常结束、失败、超时或取消时撤销通道并停止本地服务。
+- 运行库关闭默认自定义项和额外点数，为每个服务建立独立的 stdio 通道。HTTP 令牌和本地启动命令均留在宿主侧。每次调用都需单次授权，并与实际 MCP 调用匹配。工具结果保留原生图片等内容块。正常结束、失败、超时或取消时撤销通道并停止本地服务。
 - 可通过 `tool` 事件的 `server`、`toolName`、`toolCallId` 和 `status` 检查调用，另行复验业务结果。运行成功要求工具清单激活、已发起的调用完成、收到 `end_turn` 且进程正常退出。指定工具是否实际使用仍须核实。运行日志不保存 ACP 原始报文，模型字段记录会话接受的模型选择。
 - 每次运行新建会话，仅发一个请求。通过校验且以 `end_turn` 结束的 `session/prompt` 终态提供 `RunResult.usage`。输入已含缓存读取（`cachedInputTokens`）和写入（`cachedWriteTokens`），输出已含思考（`reasoningTokens`）。可选分项缺失时保留 `null`。原生输入不含缓存时，仅在两项缓存都明确且相加后与原生总量完全一致时计入输入。输出结果保持总数等于归一化输入加输出。最后一份完整的当前轮更新仅用于核对，更新和上下文窗口都不累加。终态计数缺失、冲突或无效时用量保留 `null`，业务结果照常处理。费用保持 `null`。打印模式不变。
 

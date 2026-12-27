@@ -25,11 +25,15 @@ async function fixture(t) {
   t.after(async () => {
     if (previous === undefined) delete process.env.HOME;
     else process.env.HOME = previous;
-    await rm(root, { recursive: true, force: true });
+    try { assert.equal(await readFile(seed, 'utf8'), 'fixture-only'); }
+    finally { await rm(root, { recursive: true, force: true }); }
   });
   const workspace = join(root, 'workspace'), stateDir = join(root, 'state'), executable = join(root, 'fake-agy.mjs');
   await mkdir(workspace);
-  await mkdir(process.env.HOME);
+  const store = join(process.env.HOME, '.gemini', 'antigravity-cli');
+  await mkdir(store, { recursive: true, mode: 0o700 });
+  const seed = join(store, 'antigravity-oauth-token');
+  await writeFile(seed, 'fixture-only', { mode: 0o600 });
   await writeFile(executable, await readFile(new URL('./support/agy-strict.mjs', import.meta.url)), { mode: 0o700 });
   const request = {
     runId: 'strict-acp', workspace, stateDir, timeoutMs: 10_000, prompt: 'adjust',

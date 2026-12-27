@@ -5,7 +5,7 @@ import { assertPlan, getAdapter } from "./plan.js";
 import { baseEnvironment, runProcess } from "./process.js";
 import { createRedactor } from "./redaction.js";
 import { operationalEnvironment, prepareStateDirectories } from "./run.js";
-import { prepareAcpHome } from "./antigravity-acp.js";
+import { AcpLoginError, prepareAcpHome } from "./antigravity-acp.js";
 import { integer, keys, record } from "./validation.js";
 import { metadataProcess, processSucceeded, assertCompatibleVersion, loginVerdict } from "./metadata.js";
 import type { ExecutionPlan, ProbeOptions, ProbeResult } from "./types.js";
@@ -62,7 +62,10 @@ export async function probe(input: ExecutionPlan, options: ProbeOptions = {}): P
         else try {
           const verdict = loginVerdict(execution, await invoke("login"));
           result.checks.push({ name: "login", status: verdict.passed ? "passed" : "failed", message: verdict.message });
-        } catch { result.checks.push({ name: "login", status: "failed", message: "Native login metadata check failed or exceeded its deadline" }); }
+        } catch (cause) {
+          result.checks.push({ name: "login", status: "failed", message: cause instanceof AcpLoginError
+            ? cause.message : "Native login metadata check failed or exceeded its deadline" });
+        }
       } else result.checks.push({ name: "login", status: "unknown", message: "Extension login metadata is not implemented" });
     }
   } finally { await rm(temporary, { recursive: true, force: true }); }

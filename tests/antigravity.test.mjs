@@ -37,6 +37,7 @@ test('Antigravity plan keeps the prompt, session settings and credential referen
   assert.equal(planned.process.env.HOME, os.homedir());
   assert.equal(planned.process.env.GOOGLE_GEMINI_BASE_URL, 'https://gemini.example/v1');
   assert.equal(planned.process.env.GEMINI_API_KEY, undefined);
+  assert.equal(planned.process.env.AGY_CLI_FORCE_FILE_TOKEN_STORAGE, undefined);
   assert.deepEqual(planned.credential, { ref: 'SELECTED_KEY', envVar: 'GEMINI_API_KEY' });
   assert.equal(JSON.stringify(planned).includes('SELECTED_KEY_VALUE'), false);
   const printAt = planned.process.args.indexOf('--print');
@@ -75,6 +76,7 @@ test('Antigravity permissions and authentication stay explicit', () => {
   assert.throws(() => plan({ ...request(), workspace: '/tmp/antigravity(workspace)' }), /permission rules/);
   assert.throws(() => operationalEnvironment({ GOOGLE_GEMINI_BASE_URL: 'https://evil.example' }), /Protected/);
   assert.throws(() => operationalEnvironment({ AGY_ADC_AUTH: 'true' }), /Protected/);
+  assert.throws(() => operationalEnvironment({ AGY_CLI_FORCE_FILE_TOKEN_STORAGE: 'false' }), /Protected/);
 });
 
 test('Antigravity stream-json uses the terminal response and reported usage', () => {

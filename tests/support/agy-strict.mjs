@@ -2,18 +2,27 @@
 // A provider fixture only. Runtime owns the real ACP relay and HTTP endpoint.
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { appendFileSync, readFileSync } from 'node:fs';
+import { appendFileSync, lstatSync, readFileSync, writeFileSync } from 'node:fs';
 import { createInterface } from 'node:readline';
 
 const mark = phase => appendFileSync(new URL('./steps', import.meta.url), phase + '\n');
 const argv = process.argv.slice(2);
 assert.equal(process.env.JS_AGENT_RUNTIME_MCP_TOKEN_0, undefined);
+assert.equal(process.env.AGY_CLI_FORCE_FILE_TOKEN_STORAGE, 'true');
 if (argv[0] === '--version') {
   mark('version');
   console.log(process.env.ACP_FAULT === 'version' ? '1.6.3' : '1.6.4');
   process.exit(0);
 }
+const store = process.env.HOME + '/.gemini/antigravity-cli';
+const login = store + '/antigravity-oauth-token';
+assert.equal(lstatSync(store).mode & 0o777, 0o700);
+assert.ok(lstatSync(login).isFile());
+assert.equal(lstatSync(login).mode & 0o777, 0o600);
+assert.equal(lstatSync(login).nlink, 1);
 if (argv[0] === 'login') {
+  assert.equal(readFileSync(login, 'utf8'), 'fixture-only');
+  writeFileSync(login, 'fixture-from-login');
   assert.deepEqual(argv, ['login', '--status']);
   mark('login');
   console.log('private-login-identity');
@@ -21,6 +30,8 @@ if (argv[0] === 'login') {
 }
 
 assert.equal(argv[0], 'acp');
+assert.equal(readFileSync(login, 'utf8'), 'fixture-from-login');
+writeFileSync(login, 'fixture-refreshed');
 assert.ok(argv.includes('--sandbox') && argv.includes('--include-default-customizations=false'));
 const config = JSON.parse(readFileSync(process.env.HOME + '/.gemini/antigravity-cli/settings.json', 'utf8'));
 assert.equal(config.useG1Credits, false);

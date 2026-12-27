@@ -31,6 +31,8 @@ const acp = plan({
   stdioMcpServers:[{name:'images',enabledTools:['view']}]
 });
 assert.equal(acp.process.args[0],'acp');
+assert.equal(acp.process.env.AGY_CLI_FORCE_FILE_TOKEN_STORAGE, 'true');
+assert.equal(acp.adapter.version, '3');
 assert.equal(strictToolCapabilities(acp.request.target).supported,false);
 assert.ok(existsSync(new URL('./acp-relay.js',import.meta.resolve('js-agent-runtime'))));
 const target = targets.find(t => t.harness.adapter === 'codex');

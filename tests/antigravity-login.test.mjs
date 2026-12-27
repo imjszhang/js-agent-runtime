@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict';
 import { existsSync } from 'node:fs';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { chmod, link, mkdir, mkdtemp, readFile, rename, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { plan, probe, run } from '../dist/index.js';
+import { prepareAcpHome } from '../dist/antigravity-acp.js';
 
 const options = { skip: process.platform === 'win32' && 'ACP requires POSIX' };
 async function fixture(t) {
@@ -18,7 +19,8 @@ async function fixture(t) {
   });
   const login = join(process.env.HOME, '.gemini', 'antigravity-cli');
   await mkdir(login, { recursive: true });
-  await writeFile(join(login, 'antigravity-oauth-token'), 'fixture-only');
+  const seed = join(login, 'antigravity-oauth-token');
+  await writeFile(seed, 'fixture-only', { mode: 0o600 });
   await writeFile(join(login, 'settings.json'), 'private-settings');
   const workspace = join(root, 'workspace');
   await mkdir(workspace);
@@ -26,6 +28,7 @@ async function fixture(t) {
   await writeFile(join(root, 'agy'), `#!/bin/sh
 echo "$* $HOME" >> "$AUDIT"
 test "$HOME" = "$USERPROFILE" || exit 2
+test "$AGY_CLI_FORCE_FILE_TOKEN_STORAGE" = true || exit 7
 test -z "$JS_AGENT_RUNTIME_MCP_TOKEN_0$GEMINI_API_KEY" || exit 3
 store="$HOME/.gemini/antigravity-cli"
 if test "$*" = "--version"; then
@@ -34,7 +37,8 @@ if test "$*" = "--version"; then
   exit 0
 fi
 test "$*" = "login --status" && test "$TMPDIR" = "$HOME/" || exit 5
-test -L "$store/antigravity-oauth-token" && test ! -e "$store/settings.json" || exit 6
+test -f "$store/antigravity-oauth-token" && test ! -L "$store/antigravity-oauth-token" && test ! -e "$store/settings.json" || exit 6
+echo probe-refreshed > "$store/antigravity-oauth-token"
 echo 'private-login@example.invalid'
 echo 'private-diagnostic' >&2
 exit "$STATUS"
@@ -45,11 +49,11 @@ exit "$STATUS"
       backend: { auth: 'agy-login', model: 'gemini-helium-medium' } },
     mcpServers: [{ name: 'local', enabledTools: ['check'], url: 'http://127.0.0.1:1/mcp', bearerTokenRef: 'PROBE_ONLY' }],
   };
-  return { env, request, audit: async () => (await readFile(env.AUDIT, 'utf8')).trim().split('\n') };
+  return { env, request, seed, root, audit: async () => (await readFile(env.AUDIT, 'utf8')).trim().split('\n') };
 }
 
 test('strict Antigravity checks the reviewed version before isolated, private login metadata', options, async t => {
-  const { env, request, audit } = await fixture(t);
+  const { env, request, audit, seed } = await fixture(t);
   const execution = plan(request);
   assert.equal((await probe(execution)).ok, true);
   assert.equal(existsSync(env.AUDIT), false);
@@ -60,12 +64,43 @@ test('strict Antigravity checks the reviewed version before isolated, private lo
     assert.doesNotMatch(JSON.stringify(result), /private-|example\.invalid/);
   }
   const rows = await audit();
+  assert.equal(await readFile(seed, 'utf8'), 'fixture-only');
   assert.equal(rows.length, 4);
   for (const [i, line] of rows.entries()) {
     const prefix = i % 2 ? 'login --status ' : '--version ';
     assert.ok(line.startsWith(prefix));
     assert.equal(existsSync(line.slice(prefix.length)), false);
   }
+});
+
+test('absent or unsafe ACP logins stop before login, tool credentials and provider startup', options, async t => {
+  const { env, request, audit, root, seed } = await fixture(t);
+  const other = join(root, 'protected');
+  await writeFile(other, 'private-fixture', { mode: 0o600 });
+  for (const make of [
+    async () => {},
+    () => symlink(other, seed),
+    () => link(other, seed),
+    () => mkdir(seed),
+    () => writeFile(seed, '', { mode: 0o600 }),
+    async () => { await writeFile(seed, 'private-fixture'); await chmod(seed, 0o644); },
+  ]) {
+    await rm(seed, { recursive: true, force: true });
+    await make();
+    const execution = plan(request);
+    const login = await probe(execution, { env, checkLogin: true });
+    assert.equal(login.ok, false);
+    assert.match(login.checks.at(-1).message, /file-based Antigravity login/);
+    let resolved = false;
+    const result = await run(execution, { env, resolveCredential() { resolved = true; } });
+    assert.equal(result.status, 'failed');
+    assert.match(result.error, /file-based Antigravity login/);
+    assert.doesNotMatch(JSON.stringify([result, login]), /private-fixture|antigravity-oauth-token/);
+    assert.equal(resolved, false);
+    assert.equal(existsSync(execution.stateDir), false);
+    assert.equal(await readFile(other, 'utf8'), 'private-fixture');
+  }
+  assert.ok((await audit()).every(row => row.startsWith('--version ')));
 });
 
 test('an unreviewed Antigravity version blocks strict login only', options, async t => {
@@ -80,6 +115,39 @@ test('an unreviewed Antigravity version blocks strict login only', options, asyn
   assert.equal(normal.ok, true);
   assert.deepEqual(normal.checks.map(c => c.status), ['passed', 'skipped']);
   assert.equal((await audit()).some(line => line.startsWith('login ')), false);
+});
+
+test('concurrent ACP homes isolate both in-place refresh and atomic replacement', options, async t => {
+  const { root, request, seed } = await fixture(t);
+  const [first, second] = await Promise.all(['first', 'second'].map(async name => {
+    const home = join(root, name);
+    await mkdir(home, { mode: 0o700 });
+    await prepareAcpHome(home, request.workspace);
+    return join(home, '.gemini', 'antigravity-cli', 'antigravity-oauth-token');
+  }));
+  await writeFile(first, 'rotated-A');
+  assert.equal(await readFile(second, 'utf8'), 'fixture-only');
+  await writeFile(second + '.new', 'rotated-B', { mode: 0o600 });
+  await rename(second + '.new', second);
+  assert.equal(await readFile(first, 'utf8'), 'rotated-A');
+  assert.equal(await readFile(second, 'utf8'), 'rotated-B');
+  assert.equal(await readFile(seed, 'utf8'), 'fixture-only');
+});
+
+test('login staging refuses redirected directories and overlapping sources', options, async t => {
+  const { root, request, seed } = await fixture(t);
+  const dest = join(root, 'dest');
+  const cache = join(process.env.HOME, '.gemini');
+  await mkdir(dest, { mode: 0o700 });
+  await symlink(cache, join(dest, '.gemini'));
+  await assert.rejects(prepareAcpHome(dest, request.workspace), /file-based Antigravity login/);
+  assert.equal(await readFile(seed, 'utf8'), 'fixture-only');
+  await rm(join(dest, '.gemini'));
+  await assert.rejects(prepareAcpHome(dest, cache), /file-based Antigravity login/);
+  await rename(cache, cache + '-moved');
+  await symlink(cache + '-moved', cache);
+  await assert.rejects(prepareAcpHome(dest, request.workspace), /file-based Antigravity login/);
+  assert.equal(existsSync(join(dest, '.gemini')), false);
 });
 
 test('strict run repeats Antigravity metadata checks before resolving any MCP token', options, async t => {

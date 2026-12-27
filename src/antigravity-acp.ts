@@ -1,5 +1,5 @@
-import { lstat, mkdir, symlink, rm } from "node:fs/promises";
-import { mkdtempSync, mkdirSync } from "node:fs";
+import { chmod, copyFile, lstat, mkdir, realpath, rm } from "node:fs/promises";
+import { constants, mkdtempSync, mkdirSync } from "node:fs";
 import { homedir } from "node:os";
 import path from "node:path";
 import { AntigravityUsage } from "./antigravity-usage.js";
@@ -9,6 +9,7 @@ import { LocalMcpClient, type bindStdio } from "./mcp-local.js";
 import { directMcp } from "./tool-stdio.js";
 import { agyInput, agyOutput, checkAgyModel, helium } from "./antigravity-tools.js";
 import { ANTIGRAVITY_STRICT_VERSION } from "./metadata.js";
+import { overlaps } from "./validation.js";
 import { nonempty, row, toolArgumentsHash, type Row } from "./tool-events.js";
 import type { StdioChannel } from "./process.js";
 import type { OutputParser, ParsedOutput, RunRequest } from "./types.js";
@@ -24,19 +25,38 @@ async function statIfPresent(file: string) {
   catch (e) { if ((e as NodeJS.ErrnoException).code !== "ENOENT") throw e; }
 }
 
-/** A new home for each ACP process. Reference only the cached native login,
- * never import a user settings directory, plugin, MCP registration or hook. */
-export async function prepareAcpHome(home: string, workspace: string) {
+export class AcpLoginError extends Error {
+  constructor() {
+    super("A private file-based Antigravity login is required. Sign in separately with AGY_CLI_FORCE_FILE_TOKEN_STORAGE=true.");
+  }
+}
+
+/** Stage only the native cached login, never user settings, plugins or hooks.
+ * A refresh must be free to replace or truncate the file without writing back. */
+export async function prepareAcpHome(home: string, workspace: string, loginHome = homedir()) {
   if (process.platform === "win32") throw new Error("Antigravity ACP currently requires POSIX");
   for (const name of [".agents", ".agent", ".gemini"]) {
     if (await statIfPresent(path.join(workspace, name))) throw new Error("Use a staged workspace without Antigravity customizations");
   }
-  const source = path.join(homedir(), loginPath), target = path.join(home, loginPath);
-  await mkdir(path.dirname(target), { recursive: true, mode: 0o700 });
-  const stat = await statIfPresent(source);
-  if (stat) {
-    if (!stat.isFile() || stat.uid !== process.getuid!()) throw new Error("Invalid Antigravity login file");
-    await symlink(source, target);
+  const target = path.join(home, loginPath);
+  try {
+    const source = path.join(await realpath(loginHome), loginPath);
+    const stat = await lstat(source);
+    if (!stat.isFile() || stat.uid !== process.getuid!() || stat.nlink !== 1 ||
+        stat.size === 0 || (stat.mode & 0o077) || await realpath(source) !== source ||
+        overlaps(path.dirname(source), await realpath(workspace))) throw new AcpLoginError();
+    const root = await lstat(home);
+    if (!root.isDirectory() || root.uid !== process.getuid!() || (root.mode & 0o077)) throw new AcpLoginError();
+    // Exclusive directories reject links or files left by a previous CLI step.
+    await mkdir(path.join(home, ".gemini"), { mode: 0o700 });
+    await mkdir(path.dirname(target), { mode: 0o700 });
+    await copyFile(source, target, constants.COPYFILE_EXCL);
+    await chmod(target, 0o600);
+    const after = await lstat(source);
+    if (stat.ino !== after.ino || stat.dev !== after.dev || stat.ctimeMs !== after.ctimeMs) throw new AcpLoginError();
+  } catch {
+    // Filesystem errors can contain personal paths. Only expose a fixed diagnostic.
+    throw new AcpLoginError();
   }
 }
 

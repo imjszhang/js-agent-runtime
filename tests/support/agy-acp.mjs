@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { appendFileSync, readFileSync } from 'node:fs';
+import { appendFileSync, lstatSync, readFileSync, writeFileSync } from 'node:fs';
 import { createInterface } from 'node:readline';
 
 const lines = stream => createInterface({input:stream})[Symbol.asyncIterator]();
@@ -21,6 +21,7 @@ if (process.argv[2] === '--version') {
 }
 
 if (process.argv[2] === 'local') {
+  assert.equal(process.env.AGY_CLI_FORCE_FILE_TOKEN_STORAGE,undefined);
   const log = txt => appendFileSync(process.argv[3],txt+'\n');
   assert.equal(process.env.ACP_AUDIT,undefined);
   assert.equal(process.env.JS_AGENT_RUNTIME_MCP_TOKEN_0,undefined);
@@ -40,6 +41,12 @@ if (process.argv[2] === 'local') {
 }
 
 assert.deepEqual(process.argv.slice(2),['acp','--sandbox','--include-default-customizations=false','--disable-telemetry']);
+assert.equal(process.env.AGY_CLI_FORCE_FILE_TOKEN_STORAGE,'true');
+const login = process.env.HOME+'/.gemini/antigravity-cli/antigravity-oauth-token';
+assert.ok(lstatSync(login).isFile());
+assert.equal(lstatSync(login).mode & 0o777,0o600);
+assert.equal(readFileSync(login,'utf8'),'fixture-only');
+writeFileSync(login,'fixture-refreshed');
 const config = JSON.parse(readFileSync(process.env.HOME+'/.gemini/antigravity-cli/settings.json','utf8'));
 assert.equal(config.useG1Credits,false);
 assert.equal(config.toolPermission,'request-review');
