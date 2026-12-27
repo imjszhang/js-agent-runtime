@@ -4,6 +4,7 @@ Changes are recorded by package version. Version numbers follow Semantic Version
 during 0.x development, breaking changes increment the minor version.
 
 ## [Unreleased]
+- Expose bounded process and tool state on verified strict session failures, with separate checks for a live error and a stored record.
 
 ## [0.8.0] - 2026-12-27
 

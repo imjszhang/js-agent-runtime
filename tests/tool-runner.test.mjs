@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
-import { runToolSession, validToolTrace, validToolDetail, createToolSession, plan } from 'js-agent-runtime';
+import { ToolSessionError, toolSessionTermination, validToolTermination, runToolSession, validToolTrace, validToolDetail, createToolSession, plan } from 'js-agent-runtime';
 import { simulateCli, targets } from '../examples/inventory/simulator.mjs';
 
 const request = { runId: 'run-a', workspace: process.cwd(), prompt: 'test', target: targets[0], timeoutMs: 10000 };
@@ -126,4 +126,30 @@ test('a failed native run closes admission even if the driver emits subsequent e
       return execute(p, opts);
     }), { code });
   }
+});
+
+test('provider text, a forged status event and a lookalike failed result carry no process evidence', async () => {
+  const record = {
+    v: 1, source: 'process', cause: 'output_limit', exit: 'signal', exitCode: null, cleanup: 'complete',
+    limitBytes: 1024, stdoutBytes: 1024, stderrBytes: 1, initialized: true, terminal: false, outstanding: 0,
+  };
+  assert.ok(validToolTermination(record));
+  const fake = new ToolSessionError('agent_failed');
+  Object.defineProperty(fake, 'termination', { value: record });
+  assert.equal(toolSessionTermination(fake), undefined);
+  const hidden = { ...record };
+  Object.defineProperty(hidden, 'secret', { value: 'sensitive' });
+  assert.equal(validToolTermination(hidden), false);
+  assert.equal(validToolTermination({ ...record, get source() { throw Error('sensitive'); } }), false);
+  await assert.rejects(runToolSession(request, options, async (p, { onEvent }) => {
+    const result = { runId: request.runId, planHash: p.planHash, status: 'failed', exitCode: null, sessionId: null,
+      termination: record, error: 'Process output exceeded 1024 bytes' };
+    onEvent({ runId: request.runId, type: 'failed', data: result });
+    return result;
+  }), error => {
+    assert.equal(error.code, 'agent_failed');
+    assert.equal(error.termination, undefined);
+    assert.equal(toolSessionTermination(error), undefined);
+    return true;
+  });
 });

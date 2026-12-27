@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { appendFileSync, lstatSync, readFileSync, writeFileSync } from 'node:fs';
 import { createInterface } from 'node:readline';
+import { setTimeout as delay } from 'node:timers/promises';
 
 const mark = phase => appendFileSync(new URL('./steps', import.meta.url), phase + '\n');
 const argv = process.argv.slice(2);
@@ -87,6 +88,11 @@ const prompt = await next();
 assert.equal(prompt.method, 'session/prompt');
 assert.equal(prompt.params.sessionId, sessionId);
 const scenario = prompt.params.prompt[0].text;
+async function overflow(stream = process.stderr) {
+  stream.write('私'.repeat(4096)); // 12,288 bytes, never copied to diagnostics
+  await new Promise(() => {});
+}
+if (scenario === 'before-init') await overflow();
 let count = 0;
 async function call(name, args) {
   const read = name === 'recover_result';
@@ -103,6 +109,7 @@ async function call(name, args) {
     { optionId: 'always', kind: 'allow_always' }, { optionId: 'no', kind: 'reject_once' },
     { optionId: 'once', kind: 'allow_once' },
   ];
+  if (read && scenario === 'before-permission') await overflow(process.stdout);
   const toolCall = structuredClone(frame);
   if (scenario === 'permission') toolCall.rawInput.Arguments = { delta: 99 };
   send({ id, method: 'session/request_permission', params: { sessionId, toolCall, options } });
@@ -118,6 +125,7 @@ async function call(name, args) {
   const result = await rpc('tools/call', { name, arguments: scenario === 'arguments' ? { delta: 99 } : args });
   const value = result.content[0].text;
   assert.equal(typeof value, 'string');
+  if (scenario === 'before-echo') await overflow();
   if (scenario === 'joint-recovery' && !read) {
     // The MCP replies arrived. Only the two provider completion frames went missing.
     mark('lost-' + count);
@@ -133,6 +141,34 @@ async function call(name, args) {
   return value;
 }
 const original = await call('adjust', { delta: -2 });
+// After the last echo, keep serving until the runtime closes the process.
+// The two pipes are independent. Wait for the host's link before racing
+// stderr or closing either transport. No sleep is used as proof of delivery.
+if (['after-echo', 'transport-fault', 'exit-code', 'exit-signal', 'early-zero'].includes(scenario)) {
+  while (true) {
+    try { lstatSync(new URL('./linked', import.meta.url)); break; }
+    catch { await delay(5); }
+  }
+}
+if (scenario === 'after-echo') await overflow();
+if (scenario === 'stdout-cap') await overflow(process.stdout);
+if (scenario === 'transport-fault') {
+  relay.stdin.write('not-json\n');
+  await new Promise(() => {});
+}
+if (scenario === 'protocol-fault') {
+  console.log('not-json');
+  await overflow(process.stdout);
+}
+if (scenario === 'provider-fault') {
+  send({ id: prompt.id, error: { code: -1, message: 'Process output exceeded 8192 bytes' } });
+  await new Promise(() => {});
+}
+if (scenario === 'exit-code' || scenario === 'exit-signal' || scenario === 'early-zero') {
+  console.error('Process output exceeded 8192 bytes');
+  if (scenario === 'exit-signal') process.kill(process.pid, 'SIGKILL');
+  else process.exit(scenario === 'exit-code' ? 7 : 0);
+}
 if (scenario === 'joint-recovery') {
   const notice = JSON.parse(await call('adjust', { delta: 5 }));
   assert.equal(notice.status, 'not_executed');
@@ -150,5 +186,6 @@ const close = await next();
 assert.equal(close.method, 'session/close');
 assert.equal(close.params.sessionId, sessionId);
 mark('close');
+if (scenario === 'after-terminal') await overflow();
 send({ id: close.id, result: {} });
 for await (const extra of input) assert.fail(extra);

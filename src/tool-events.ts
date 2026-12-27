@@ -1,4 +1,5 @@
 import { sha256 } from "./snapshot.js";
+import { toolSessionTermination } from "./tool-termination.js";
 
 export type Row = Record<string, unknown>;
 export const row = (x: unknown): x is Row => x !== null && typeof x === "object" && !Array.isArray(x);
@@ -13,6 +14,7 @@ export function toolArgumentsHash(x: unknown): string {
 export type ToolTrace = { n: number; key: string; phase: string; ms: number };
 export class ToolSessionError extends Error {
   diagnostic?: { variant: "mcp" | "other"; phase: string; trace: ToolTrace[] };
+  get termination() { return toolSessionTermination(this); }
   constructor(readonly code: string, readonly detail = "none") { super(code); }
 }
 export function ensure(ok: unknown, detail: string, code = "unverified_agent_tools"): asserts ok {

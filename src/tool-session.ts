@@ -1,5 +1,6 @@
 import type { ToolRejection } from "./tool-endpoint.js";
 import { recoveryText, type RecoveredResult } from "./recovery-result.js";
+import { observeStop } from "./tool-termination.js";
 import { performance } from "node:perf_hooks";
 import { sha256 } from "./snapshot.js";
 import { assertPlan } from "./plan.js";
@@ -351,8 +352,14 @@ export function createToolSession(input: ExecutionPlan, options: ToolSessionOpti
       if (event.type === "started") note("runtime_started");
       if (event.type === "timed_out" || event.type === "cancelled" || event.type === "failed") {
         note(event.type);
-        throw new ToolSessionError(event.type === "timed_out" ? "agent_timeout" :
+        const error = new ToolSessionError(event.type === "timed_out" ? "agent_timeout" :
           event.type === "cancelled" ? "agent_cancelled" : "agent_failed");
+        // Include queued calls, reads and unconfirmed notices, even when
+        // their announcements have long since fallen out of the trace.
+        let outstanding = 0;
+        for (const call of calls.values()) if (!call.completed && !call.recovered) outstanding++;
+        observeStop(event, error, { initialized: !!session, terminal, outstanding });
+        throw error;
       }
       // Do not switch protocol implementations mid-stream on re-registration.
       ensure(protocol === getMcpAdapter(adapter)?.strict, "session_mismatch", "invalid_agent_session");

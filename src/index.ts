@@ -19,3 +19,5 @@ export { openToolEndpoint } from "./tool-endpoint.js";
 export type { ToolDefinition, ToolEndpointOptions, ToolEndpoint, ToolRejection } from "./tool-endpoint.js";
 export { runToolSession } from "./tool-runner.js";
 export type { ToolRunRequest, ToolRunOptions } from "./tool-runner.js";
+export { toolSessionTermination, validToolTermination } from "./tool-termination.js";
+export type { ToolTermination } from "./tool-termination.js";

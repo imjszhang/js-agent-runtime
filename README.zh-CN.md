@@ -219,6 +219,16 @@ const { sessionId, names } = await runToolSession(
 
 需要自定义接入时，可单独用 `openToolEndpoint` 处理传输，也可用 `createToolSession(plan, options)` 对接自有服务。端点仅绑定 IPv4 回环地址，串行处理调用，请求体上限默认 1 MiB。可设置 `maxBodyBytes` 和 `integersOnly`。底层会话要求计划显式声明 `strictTools: true` 和一个本机服务。将 `session.event` 和 `session.signal` 传给 `run`，在请求头鉴权后、读取正文前获取 `session.capture()`，验证协议后调用 `session.invoke(ticket, name, args, rpcId, handle)`，将结果原样序列化为一个文本块。已鉴权的操作违规时调用 `session.reject()`，结束时校验 `session.finish(result)` 并始终关闭两个资源。兼容 v1 精简事件。设置 `requireRunIdentity: true` 可与高层接口一样强制核对运行编号、结果计划摘要和原生结束事件。
 
+#### 检查工具会话的中断原因
+
+`runToolSession` 失败后，可用 `toolSessionTermination(error)` 读取运行时确认的冻结记录 `ToolTermination`，也可从对应的 `ToolSessionError.termination` 查看。函数会核对实际失败事件、子进程结果和会话。证据不足或复制了错误或结果对象时返回 `undefined`。存储后可用 `validToolTermination(value)` 检查 JSON 的 v1 字段和取值，结构正确不能证明来源。
+
+- `source` 和 `cause` 区分输出超限、进程退出、信号、协议、传输、服务端及运行时故障。缺少依据时保留未知，模型和标准错误流中的文字不能证明原因。
+- `stdoutBytes` 和 `stderrBytes` 统计从主进程实际收到的原始字节，包含已收到但丢弃的超限部分，排除登录检查和独立通道的 MCP 流量。两项之和严格大于 `limitBytes` 才可能判为 `output_limit`。`exit` 和可空的 `exitCode` 单独记录真实退出情况。
+- `initialized` 和 `terminal` 表示已核实的原生初始化与结束事件。`outstanding` 统计已观察到但尚未确认或独立取回的调用，含待确认的通知和仍在等许可的 ACP 声明。关闭端点后，`cleanup` 反映子进程关闭和运行时清理情况。仅到达强制关闭期限仍视为未确认。
+
+记录不含工具参数或日志原文，不能证明业务操作是否生效，也不授予重试权限。请独立保留回执并核对业务状态。
+
 #### 可选的原会话结果取回
 
 启用取回时优先使用 `runToolSession`。自建传输时，必须把同一活跃会话的 `signal` 和未经包装的 `event` 原样传给 `run` 的 `signal` 和 `onEvent`，与对应计划一起仅使用一次。未绑定、不匹配或重复使用时在启动前拒绝。受信端点必须将每个调用交给该会话的 `invoke`。
