@@ -552,3 +552,22 @@ test('joint recovery never renews authority or crosses a failed delivery barrier
     assert.equal(clocks, 1);
   }
 });
+
+for (const target of targets) {
+  test(target.harness.adapter + ' reports a confirmed read separately after a later failure', async () => {
+    const r = exercise(target, async ({ native, call }) => {
+      native(first);
+      await call(first);
+      native(read);
+      native(read, await call(read));
+      // Leave the next operation without a completion at terminal.
+      native(next);
+    });
+    await assert.rejects(r.result, e => {
+      assert.deepEqual(e.toolFailure, { firstCall:'recovered' });
+      return true;
+    });
+    assert.deepEqual(r.effects, ['apply']);
+    assert.ok(!r.facts.some(r=>r.phase==='link'));
+  });
+}

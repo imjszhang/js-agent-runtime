@@ -4,7 +4,7 @@ import { mkdir, mkdtemp, readFile, readdir, realpath, rm, writeFile } from 'node
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { plan, probe, run, runToolSession, sha256, strictToolCapabilities, toolArgumentsHash, ToolSessionError } from 'js-agent-runtime';
+import { createToolSession, plan, probe, run, runToolSession, sha256, strictToolCapabilities, toolArgumentsHash, ToolSessionError } from 'js-agent-runtime';
 
 const posix = { skip: process.platform === 'win32' && 'Antigravity ACP requires POSIX', timeout: 20_000 };
 const target = {
@@ -144,6 +144,10 @@ for (const [fault, marker, calls] of [
     await assert.rejects(exercise(fault), error => {
       assert.ok(error instanceof ToolSessionError);
       assert.notEqual(error.code, 'agent_timeout');
+      if (fault === 'result') {
+        assert.equal(error.code, 'unverified_agent_tools');
+        assert.deepEqual(error.toolFailure, { firstCall: 'returned' });
+      }
       assert.doesNotMatch(JSON.stringify(error), /private-result|private-login-identity/);
       return true;
     });
@@ -157,3 +161,69 @@ for (const [fault, marker, calls] of [
     assert.equal(existsSync(request.stateDir), false);
   });
 }
+
+for (const [scenario, firstCall, expected] of [
+  ['no-title','unobserved',{ title:'missing', source:'mcp', envelope:'match', tool:'match' }],
+  ['title-variant','unobserved',{ title:'unexpected', source:'mcp', server:'match', tool:'match' }],
+  ['file-tool','unobserved',{ title:'unexpected', source:'file', server:'unknown', envelope:'invalid' }],
+  ['outside','unobserved',{ title:'conflict', tool:'match' }],
+  ['uncatalogued','unobserved',{ title:'canonical', tool:'outside' }],
+  ['duplicate','linked',{ stage:'declaration', duplicateId:true, outstanding:0 }],
+  ['builtin','unobserved',{ title:'canonical', source:'command' }],
+  ['foreign','unobserved',{ title:'canonical', server:'different' }],
+  ['bad-copy','unobserved',{ envelope:'conflict' }],
+  ['permission','unobserved',{ stage:'permission', envelope:'match', declaration:'conflict' }],
+  ['content','returned',{ stage:'update', source:'mcp', declaration:'match' }],
+  ['after-link','linked',{ stage:'declaration', source:'file' }],
+]) {
+  test('strict ACP rejection reaches the session without private data: '+scenario, posix, async t => {
+    const { effects, exercise, facts } = await fixture(t);
+    await assert.rejects(exercise(scenario), e => {
+      assert.ok(e instanceof ToolSessionError);
+      assert.equal(e.code, 'agent_failed');
+      assert.equal(e.toolFailure.firstCall, firstCall);
+      const reason = e.toolFailure.rejection;
+      assert.equal(reason?.stage, expected.stage ?? 'declaration');
+      for (const [k,v] of Object.entries(expected)) assert.equal(reason[k],v,k);
+      assert.doesNotMatch(JSON.stringify(e), /private-|fixture-|MCP Tool|adjust|Arguments|view_file/);
+      return true;
+    });
+    assert.equal(effects.length, firstCall === 'unobserved' ? 0 : 1);
+    assert.equal(facts.filter(x => x.phase==='link').length, firstCall === 'linked' ? 1 : 0);
+  });
+}
+
+test('unbound, malformed or stale diagnostics are not attributed to a session failure', posix, async t => {
+  const { request } = await fixture(t);
+  const input = plan({ ...request, strictTools: true, mcpServers: [{
+    name:'player', url:'http://127.0.0.1:1/mcp', bearerTokenRef:'LOCAL_TOOL_SESSION',
+    enabledTools:tools.map(tool=>tool.name),
+  }] });
+  const context = {
+    stage:'declaration', source:'other', title:'unexpected', server:'unknown',
+    tool:'unknown', envelope:'invalid', declaration:'unknown', duplicateId:false, outstanding:0,
+  };
+  const { runId } = request;
+  const diagnostic = c=>({ runId, type:'diagnostic', data:{code:'acp_tool_rejected', context:c} });
+  const unfinished = createToolSession(input,{onDelivery:()=>{}});
+  unfinished.event(diagnostic(context));
+  assert.throws(()=>unfinished.finish({runId,planHash:input.planHash,status:'failed',exitCode:1}), e=>
+    e instanceof ToolSessionError && e.code==='agent_failed' && !e.toolFailure?.rejection);
+  const error='Antigravity ACP: Unknown or duplicate tool';
+  for(const [events,cause=error] of [
+    [[]],
+    [[{...diagnostic(context),runId:undefined}]],
+    [[diagnostic({...context,source:'private-unknown-field'})]],
+    [[diagnostic({...context,secret:'private-secret'})]],
+    [[diagnostic({...context,outstanding:-1})]],
+    [[diagnostic(context),{runId,type:'message',data:{}}]],
+    [[diagnostic(context)],'other failure'],
+  ]){
+    const session = createToolSession(input,{onDelivery:()=>{}});
+    for(const item of events) session.event(item);
+    session.event({runId,type:'failed',data:{error:cause}});
+    assert.deepEqual(session.error.toolFailure,{firstCall:'unobserved'});
+    assert.equal(session.capture(),null);
+    assert.doesNotMatch(JSON.stringify(session.error),/private-/);
+  }
+});

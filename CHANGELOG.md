@@ -5,6 +5,8 @@ during 0.x development, breaking changes increment the minor version.
 
 ## [Unreleased]
 
+- Report first-call progress on strict tool session errors. Attach bounded Antigravity ACP rejection facts for failed declarations, permissions and updates without copying private payloads or changing tool authorization.
+
 ## [0.8.0] - 2026-12-27
 
 - Add strict v1 for Antigravity on POSIX with agy 1.6.4, read-only Google login, `gemini-helium-medium` and a single loopback HTTP MCP server. Verify model selection, session identity, tool calls, results and independent recovery evidence.

@@ -2,6 +2,7 @@ import { chmod, copyFile, lstat, mkdir, realpath, rm } from "node:fs/promises";
 import { constants, mkdtempSync, mkdirSync } from "node:fs";
 import { homedir } from "node:os";
 import path from "node:path";
+import { declaredName, describeRejection, type AcpToolRejection } from "./antigravity-diagnostics.js";
 import { AntigravityUsage } from "./antigravity-usage.js";
 import { AcpMcp } from "./acp-mcp.js";
 import { McpHttpBridge } from "./mcp-stdio.js";
@@ -223,7 +224,7 @@ export class AntigravityAcp implements OutputParser {
       const id = update.toolCallId;
       requireFrame(this.stage === "session/prompt" && nonempty(id), "Unexpected tool event");
       if (kind === "tool_call") {
-        const tool = typeof update.title === "string" && /^MCP Tool ([A-Za-z0-9_-]{1,64})$/u.exec(update.title)?.[1];
+        const tool = declaredName(update.title);
         const allowed = tool && this.bridges.some(b => b.listed && b.names.has(tool));
         const prior = this.calls.get(id);
         if (!allowed || prior) {
@@ -237,6 +238,8 @@ export class AntigravityAcp implements OutputParser {
             code: "acp_tool_rejected", titleValid: !!tool,
             catalog: !tool ? "unchecked" : allowed ? "match" : known ? "unlisted" : "outside",
             duplicateId: !!prior, priorStage: prior?.stage ?? null, outstanding,
+            ...(this.request.strictTools && { context: describeRejection("declaration", update,
+              this.bridges[0]!, !!prior, outstanding) }),
           } }];
         }
         if (this.request.strictTools) {
@@ -327,6 +330,7 @@ export class AntigravityAcp implements OutputParser {
   }
   push(value: unknown): ReturnType<OutputParser["push"]> {
     if (this.channel.signal.aborted) return [];
+    let rejected: { stage: AcpToolRejection["stage"]; frame: Row } | undefined;
     try {
       requireFrame(this.stage !== "done" && row(value) && value.jsonrpc === "2.0", "Unexpected frame");
       if (value.method === undefined) {
@@ -342,15 +346,33 @@ export class AntigravityAcp implements OutputParser {
         requireFrame(!("result" in value) && !("error" in value) && row(params), "Malformed request");
         if (value.method === "session/update" || value.method === "session/request_permission") {
           requireFrame(this.result.sessionId && params.sessionId === this.result.sessionId, "Mismatched session");
+          if (this.request.strictTools && this.stage === "session/prompt") {
+            if (value.method === "session/request_permission" && row(params.toolCall)) {
+              rejected = { stage: "permission", frame: params.toolCall };
+            } else if (value.method === "session/update" && row(params.update) &&
+                (params.update.sessionUpdate === "tool_call" || params.update.sessionUpdate === "tool_call_update")) {
+              rejected = { stage: params.update.sessionUpdate === "tool_call" ? "declaration" : "update",
+                frame: params.update };
+            }
+          }
           if (value.method === "session/request_permission") this.permission(value.id, params);
           else {
             requireFrame(value.id === undefined, "Unexpected update id");
-            return this.update(params.update);
+            const events = this.update(params.update);
+            if (!this.result.failed || events.length) return events;
           }
         } else requireFrame(value.id === undefined, "Unsupported agent request");
       }
     } catch (error) {
       this.fail(error instanceof Error ? error.message : "Protocol failure");
+    }
+    if (rejected && this.result.failed && this.bridges.length === 1) {
+      let outstanding = 0;
+      for (const call of this.calls.values()) if (call.stage !== "completed") outstanding++;
+      const id = rejected.frame.toolCallId;
+      const prior = rejected.stage !== "declaration" && nonempty(id) ? this.calls.get(id) : undefined;
+      const context = describeRejection(rejected.stage, rejected.frame, this.bridges[0]!, false, outstanding, prior);
+      return [{ type: "diagnostic", data: { code: "acp_tool_invalid", context } }];
     }
     return [];
   }

@@ -49,6 +49,7 @@ assert.equal(session.capture(), null);
 assert.equal(toolArgumentsHash({a:1,b:2}),toolArgumentsHash({b:2,a:1}));
 session.reject();
 assert.ok(session.error instanceof ToolSessionError);
+assert.deepEqual(session.error.toolFailure, { firstCall: 'unobserved' });
 assert.ok(session.signal.aborted);
 console.log('Installed tarball imports, strict tool session and schema export passed');
 `);
@@ -57,7 +58,12 @@ console.log('Installed tarball imports, strict tool session and schema export pa
     { cwd: temp, stdio: 'inherit', timeout: 30_000 });
   writeFileSync(join(temp, 'smoke.mts'), `
 import { plan, run, createToolSession, runToolSession, strictToolCapabilities, type ToolReceipt, type ToolExpiryReceipt, type ToolDeliveryReceipt, type ToolTrace,
-  type ToolSessionOptions, type RunRequest, type RuntimeEvent } from 'js-agent-runtime';
+  type ToolSessionOptions, type ToolFailure, type AcpToolRejection, ToolSessionError, type RunRequest, type RuntimeEvent } from 'js-agent-runtime';
+export function failure(error: unknown): AcpToolRejection | undefined {
+  if (!(error instanceof ToolSessionError)) return;
+  const progress: ToolFailure | undefined = error.toolFailure;
+  return progress?.rejection;
+}
 const build: (request: RunRequest) => unknown = plan;
 export function localImages(request: RunRequest, command: string) {
   const enabledTools = ['view'];

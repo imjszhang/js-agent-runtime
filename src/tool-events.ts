@@ -1,3 +1,4 @@
+import type { AcpToolRejection } from "./antigravity-diagnostics.js";
 import { sha256 } from "./snapshot.js";
 
 export type Row = Record<string, unknown>;
@@ -11,7 +12,14 @@ export function toolArgumentsHash(x: unknown): string {
 }
 
 export type ToolTrace = { n: number; key: string; phase: string; ms: number };
+/** Last observed progress of the first business call, independent of later failures.
+ * A diagnostic is not a receipt and never authorizes another attempt. */
+export type ToolFailure = {
+  firstCall: "unobserved" | "announced" | "rpc" | "admitted" | "returned" | "linked" | "recovered";
+  rejection?: AcpToolRejection;
+};
 export class ToolSessionError extends Error {
+  toolFailure?: ToolFailure;
   diagnostic?: { variant: "mcp" | "other"; phase: string; trace: ToolTrace[] };
   constructor(readonly code: string, readonly detail = "none") { super(code); }
 }

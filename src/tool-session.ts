@@ -1,3 +1,4 @@
+import { toolRejection } from "./tool-diagnostics.js";
 import type { ToolRejection } from "./tool-endpoint.js";
 import { recoveryText, type RecoveredResult } from "./recovery-result.js";
 import { performance } from "node:perf_hooks";
@@ -98,6 +99,8 @@ export function createToolSession(input: ExecutionPlan, options: ToolSessionOpti
   const { signal } = controller;
   const calls = new Map<string, Call>(), rpcIds = new Set<string>(), names: string[] = [];
   const trace: ToolTrace[] = [], start = performance.now();
+  let first: Call | undefined, firstRpc = false;
+  let rejection: ReturnType<typeof toolRejection>;
   let seq = 0, session: string | undefined, pending: Call | undefined, next: Call | undefined;
   let wake: (() => void) | undefined, timer: NodeJS.Timeout | undefined, deadline: number | undefined;
   let terminal = false, expired = false, closed = false, fault: unknown;
@@ -142,11 +145,18 @@ export function createToolSession(input: ExecutionPlan, options: ToolSessionOpti
     release();
     controller.abort();
   }
-  function fail(error: unknown, phase = "other") {
+  function fail(error: unknown, phase = "other", confirmed?: ReturnType<typeof toolRejection>) {
     if (closed) return;
     try { unresolved("closed"); } catch (e) { error = e; }
     fault = error;
     if (error instanceof ToolSessionError) {
+      // Do not infer this from the tail of the trace. A later failed call
+      // must not erase a previously linked or independently recovered result.
+      error.toolFailure = {
+        firstCall: !first ? "unobserved" : first.recovered ? "recovered" : first.completed ? "linked" :
+          first.outputHash ? "returned" : first.admission ? "admitted" : firstRpc ? "rpc" : "announced",
+        ...(error.code === "agent_failed" && confirmed && { rejection: confirmed }),
+      };
       error.diagnostic = {
         variant: error.code.includes("tool") || error.code.includes("replay") || error.code === "agent_foreign_provider" ? "mcp" : "other",
         phase, trace: trace.map(x => ({ ...x })),
@@ -263,6 +273,7 @@ export function createToolSession(input: ExecutionPlan, options: ToolSessionOpti
         ensure(!requestRead || (!pending.notified && !pending.reads), "invalid_result_read");
         next = announced;
       } else pending = announced;
+      first ??= announced;
       calls.set(id, announced);
       note("started", id);
       return;
@@ -349,6 +360,7 @@ export function createToolSession(input: ExecutionPlan, options: ToolSessionOpti
       if (fullIdentity || "runId" in event)
         ensure(event.runId === runId, "session_mismatch", "invalid_agent_session");
       if (event.type === "started") note("runtime_started");
+      rejection = toolRejection(request, event, rejection);
       if (event.type === "timed_out" || event.type === "cancelled" || event.type === "failed") {
         note(event.type);
         throw new ToolSessionError(event.type === "timed_out" ? "agent_timeout" :
@@ -371,7 +383,7 @@ export function createToolSession(input: ExecutionPlan, options: ToolSessionOpti
       if (e instanceof ToolSessionError && e.detail === "parse_failure") {
         try { note("parse_failure"); } catch { /* retain the first failure */ }
       }
-      fail(e, phase);
+      fail(e, phase, event.type === "failed" ? rejection : undefined);
     }
   }
   function capture(): string | null {
@@ -393,6 +405,7 @@ export function createToolSession(input: ExecutionPlan, options: ToolSessionOpti
         note("rpc_blocked");
         throw new ToolSessionError("unverified_agent_tools", "early_rpc");
       }
+      if (call === first) firstRpc = true;
       note("rpc", call.key);
       ensure(name === call.name, "call_mismatch");
       ensure(row(args) && toolArgumentsHash(args) === call.argsHash, "argument_mismatch");

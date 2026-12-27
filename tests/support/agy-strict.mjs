@@ -96,6 +96,20 @@ async function call(name, args) {
     status: 'pending', title: 'MCP Tool ' + name, rawInput, args: rawInput,
   };
   if (scenario === 'foreign') rawInput.ServerName = 'other';
+  if (scenario === 'no-title') delete frame.title;
+  if (scenario === 'duplicate' && count === 2) frame.toolCallId = 'fixture-1';
+  if (scenario === 'uncatalogued') {
+    rawInput.ToolName = 'private-fixture';
+    frame.title = 'MCP Tool ' + rawInput.ToolName;
+  }
+  if (scenario === 'title-variant') frame.title = 'MCP Tool ' + server.name + '.' + name;
+  if (scenario === 'outside') frame.title = 'MCP Tool private-fixture';
+  if (scenario === 'bad-copy') frame.args = { ...rawInput, Arguments: { arg: 'private-fixture' } };
+  if (scenario === 'file-tool' || (scenario === 'after-link' && count === 2)) {
+    frame.name = 'view_file';
+    frame.title = 'Read private-fixture';
+    frame.rawInput = frame.args = { path: 'private-fixture' };
+  }
   mark('announce-' + name);
   update({ sessionUpdate: 'tool_call', ...frame });
   const id = count + 50;

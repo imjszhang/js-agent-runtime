@@ -1,6 +1,20 @@
 // Contract v1. Diagnostics are suitable for bounded logs. They never authorize
 // a tool call, establish an expiry or decide application recovery policy.
 import type { ToolTrace } from "./tool-native.js";
+import type { RunRequest, RuntimeEvent } from "./types.js";
+import { row } from "./tool-events.js";
+import { readRejection, type AcpToolRejection } from "./antigravity-diagnostics.js";
+
+// Retain only the bounded diagnostic immediately preceding a matching failure.
+// A generic stderr diagnostic, unrelated error or later call cannot acquire it.
+export function toolRejection(request: RunRequest,
+    event: Pick<RuntimeEvent, "type" | "data"> & { runId?: string },
+    previous?: AcpToolRejection): AcpToolRejection | undefined {
+  if (request.target.harness.adapter !== "antigravity" || event.runId !== request.runId) return;
+  if (event.type === "diagnostic") return readRejection(event.data);
+  if (event.type === "failed" && row(event.data) && typeof event.data.error === "string" &&
+      event.data.error.startsWith("Antigravity ACP: ")) return previous;
+}
 
 const details = new Set([
   "rpc_invalid", "rpc_concurrent", "rpc_disconnected", "rpc_failed", "rpc_cancelled", "bridge_timeout", "bridge_closed",
